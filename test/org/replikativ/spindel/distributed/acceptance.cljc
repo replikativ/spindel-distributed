@@ -111,7 +111,7 @@
   ^:read-only
   (spin-remote scope [mode id value]
                (case mode
-                 :identity (do (v2/await-op (fn [resolve _] (resolve true)))
+                 :identity (do (v2/await-op (dist/channel-op (packet! (a/promise-chan) true)))
                                {:principal (ds/current-principal)
                                 :session (dist/current-session)
                                 :world (v2/get-in-world (v2/current-world) [:fixture])})
