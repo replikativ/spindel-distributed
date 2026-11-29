@@ -4,6 +4,7 @@
                :cljs [cljs.core.async :as a :refer [chan put! close!] :include-macros true])
             [kabel.pubsub :as pubsub]
             [kabel.pubsub.protocol :as proto]
+            [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.v2.core :as v2]))
 
 (defn- packet! [ch packet]
@@ -39,7 +40,8 @@
     ch))
 
 (defn- apply-incoming!
-  [{:keys [signal-atom on-update-fn merge-fn apply-delta-fn sync?]} msg]
+  [{:keys [signal-atom on-update-fn merge-fn apply-delta-fn sync? active?]
+    :or {active? (constantly true)}} msg]
   (let [delta? (contains? msg :delta)
         hook (if delta? apply-delta-fn merge-fn)
         payload (if delta? (:delta msg) (:value msg))]
@@ -48,20 +50,26 @@
         (if (and (not hook) (or delta? apply-delta-fn))
           {:ok true :changed? false}
           (loop []
-            (let [[old failed?] (a/<! (read-value signal-atom))]
-              (when failed? (throw old))
-              (let [[new failed?] (if hook
-                                    (a/<! (integrate-value #(hook % payload) old sync?))
-                                    [payload false])]
-                (when failed? (throw new))
-                ;; Re-integrate a convergent update if another write won during
-                ;; suspension. Plain state updates use last-writer-wins.
-                (if (or (and (not hook) (do (reset! signal-atom new) true))
+            (if (active?)
+              (let [[old failed?] (a/<! (read-value signal-atom))]
+                (when failed? (throw old))
+                (let [[new failed?] (if hook
+                                      (a/<! (integrate-value #(hook % payload) old sync?))
+                                      [payload false])]
+                  (when failed? (throw new))
+                  (cond
+                    (not (active?)) {:ok true :changed? false}
+
+                    ;; Re-integrate a convergent update if another write won during
+                    ;; suspension. Plain state updates use last-writer-wins.
+                    (or (and (not hook) (do (reset! signal-atom new) true))
                         (commit! signal-atom old new))
-                  (let [changed? (not (identical? old new))]
-                    (when (and changed? on-update-fn) (on-update-fn new))
-                    {:ok true :changed? changed?})
-                  (recur))))))
+                    (let [changed? (not (identical? old new))]
+                      (when (and changed? on-update-fn) (on-update-fn new))
+                      {:ok true :changed? changed?})
+
+                    :else (recur))))
+              {:ok true :changed? false})))
         (catch #?(:clj Throwable :cljs :default) e {:error e})))))
 
 (declare handshake-snapshot)
@@ -201,7 +209,7 @@
     (if owner?
       (pubsub/register-topic! peer topic {:strategy strategy :batch-size batch-size})
       (pubsub/subscribe! peer #{topic} {:strategies {topic strategy}
-                                         :on-handshake-complete on-handshake-complete}))
+                                        :on-handshake-complete on-handshake-complete}))
     (attach-publish-watch! peer topic signal wk delta-fn clear-delta-fn)
     topic))
 
@@ -276,3 +284,28 @@
     topic - Topic keyword"
   [peer topic]
   (pubsub/unsubscribe! peer #{topic}))
+
+(defn subscribe-session-signal!
+  "Resume a receive-only replica on an activated RPC session. Reuse the same
+   signal and call once after each authentication. Repeated calls for its topic
+   in this session leave the original subscription in place. The physical
+   connection owns the subscription. :on-handshake-complete reports readiness."
+  [session topic signal & {:keys [on-update merge-fn apply-delta-fn sync? on-handshake-complete]}]
+  (when (dist/reserve-subscription! session topic)
+    (let [current? #(dist/session-active? session)
+          base (assoc (->SignalSyncStrategy signal on-update merge-fn apply-delta-fn sync? nil)
+                      :active? current?)
+          ready? (clojure.core/atom false)
+          strategy (reify proto/PSyncStrategy
+                     (-init-client-state [_] (doto (chan) close!))
+                     (-handshake-items [_ _] (doto (chan) close!))
+                     (-apply-handshake-item [_ item] (apply-incoming! base item))
+                     (-apply-publish [_ item] (apply-incoming! base item)))]
+      (pubsub/direct-subscribe!
+       (:peer session) #{topic}
+       {:out (:out session)
+        :strategies {topic strategy}
+        :on-handshake-complete (fn [topic]
+                                 (when (and on-handshake-complete (current?) (compare-and-set! ready? false true))
+                                   (on-handshake-complete topic)))})))
+  signal)
