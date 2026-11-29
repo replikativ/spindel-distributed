@@ -36,7 +36,8 @@
       (let [anonymous (await-port (:anonymous side))]
         (await-port (:closed anonymous))
         (await-port (dist/stop-session! anonymous)))
-      (acceptance/check (= :ok (await-port (acceptance/exercise! side (constantly (:sessions side))) 60000))
+      (acceptance/check (= :ok (await-port (acceptance/exercise! side (constantly (:sessions side)))
+                                           acceptance/exercise-timeout-ms))
                         "JVM-to-client acceptance")
       (println "SERVER-OK")
       (finally

@@ -22,10 +22,14 @@
 (defn error? [v]
   (instance? #?(:clj Throwable :cljs js/Error) v))
 
+;; The exercise budget covers both epochs and the churn in between. Keep
+;; individual channel observations bounded independently.
+(def exercise-timeout-ms 60000)
+
 #?(:clj
-   (defmacro take! [ch]
+   (defmacro take! [ch & [timeout-ms]]
      `(let [ch# ~ch
-            [result# port#] (~'a/alts! [ch# (~'a/timeout 12000)] :priority true)]
+            [result# port#] (~'a/alts! [ch# (~'a/timeout ~(or timeout-ms 12000))] :priority true)]
         (check (= ch# port#) ~(str "deadline waiting for " ch))
         (if (error? result#) (throw result#) result#))))
 
@@ -408,7 +412,7 @@
     (a/go
       (try
         (take! (subscribe! side session 1))
-        (take! (before-reconnect! side session))
+        (take! (before-reconnect! side session) exercise-timeout-ms)
         (let [read (binding [v2/*world* world] (observe! (query scope :park read-id nil)))
               write (binding [v2/*world* world] (observe! (mutate scope mutation-id)))]
           (try
@@ -482,13 +486,13 @@
 (defn exercise! [side next-session]
   (a/go
     (try
-      (take! (before-dispatch! (:world side)))
+      (take! (before-dispatch! (:world side)) exercise-timeout-ms)
       (reset! (:wire-epoch side) :initial)
       (let [old (take! (next-session))]
         (check (= (:sub (if (:server? side) client-principal server-principal))
                   (:sub (:remote-principal old))) "authenticated principal on hello")
         (dist/activate-session! old (:principal side))
-        (take! (initial! side old))
+        (take! (initial! side old) exercise-timeout-ms)
         (reset! (:wire-epoch side) :replacement)
         (let [fresh (take! (next-session))]
           (dist/activate-session! fresh (:principal side))
@@ -498,7 +502,7 @@
           (check (and (not= (:local-epoch old) (:local-epoch fresh))
                       (not= (:remote-epoch old) (:remote-epoch fresh)))
                  "replacement negotiated new epochs")
-          (take! (replacement! side fresh))))
+          (take! (replacement! side fresh) exercise-timeout-ms)))
       :ok
       (catch #?(:clj Throwable :cljs :default) e e))))
 
@@ -546,7 +550,7 @@
     (a/go
       (let [result (try
                      (take! (anonymous-call! side url))
-                     (take! (exercise! side dial))
+                     (take! (exercise! side dial) exercise-timeout-ms)
                      (catch #?(:clj Throwable :cljs :default) e e))]
         (doseq [p @clients]
           (detach-owner! side p)

@@ -16,6 +16,7 @@
                    :ok
                    (catch Throwable e e)))
         [url token] (await-port ready)]
-    (is (= :ok (await-port (acceptance/run-client! url token) 60000)))
+    (is (= :ok (await-port (acceptance/run-client! url token)
+                           (+ acceptance/exercise-timeout-ms 24000))))
     (is (= :ok (await-port server)))
     (is (empty? (dist/list-worlds)))))
