@@ -5,9 +5,10 @@
 Kabel owns WebSocket transport, codecs and socket authentication. The embedder
 composes authenticated ingress before Spindel RPC, e.g. Kabel's JWT validation
 on the JVM, and provides the endpoint authorization policy. The RPC middleware
-accepts the receiver-owned `:kabel/principal` envelope entry, which trusted
-ingress must overwrite or strip on every message. Its `:principal-fn` hook can
-instead resolve identity from an authenticated transport context, for example
+requires an explicit `:principal-fn` to admit authenticated requests. With
+Kabel validation use `:principal-fn :kabel/principal`, which reads the envelope
+entry that trusted ingress overwrites or strips on every message. The hook can
+instead resolve identity from an authenticated transport, for example
 when a browser trusts the server of an authenticated application connection.
 The outbound side activates an epoch with its own subject after it authenticates.
 The subject in each request is an assertion compared to the receiver's trusted
@@ -76,7 +77,8 @@ unknown-world and remote-error remain distinct.
 The embedder reuses application-owned replica state and calls the
 session-aware signal subscribe API after authenticated activation. This
 reserves each topic once in that session, uses Kabel's handshake for catch-up
-and signals replica readiness separately. The managed subscriber uses the
+and signals replica readiness separately. If a peer atom is reused, the new
+subscription waits for Kabel to retire the previous topic reservation. The managed subscriber uses the
 exact connection and is retired with it. Owner exports and existing Kabel
 pub/sub authorization remain independent of RPC.
 

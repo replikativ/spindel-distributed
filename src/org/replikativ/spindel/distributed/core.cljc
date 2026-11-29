@@ -339,11 +339,12 @@
 (defn middleware
   "Kabel middleware for Spindel RPC. Compose outside trusted auth ingress.
    :authorize receives the invocation context and returns a boolean or channel.
-   :principal-fn defaults to the verified :kabel/principal envelope entry.
+   :principal-fn extracts receiver-verified identity from a message. Use
+   :kabel/principal after Kabel validation. By default messages are anonymous.
    :on-session receives a session handle on the remote hello.
    :encode-error receives the context and Throwable and returns wire-safe details."
   [{:keys [on-session] :as opts}]
-  (let [opts (merge {:principal-fn :kabel/principal} opts)]
+  (let [opts (merge {:principal-fn (constantly nil)} opts)]
     (fn [[S peer [in out]]]
       (let [new-in (a/chan)
             current (volatile! nil)

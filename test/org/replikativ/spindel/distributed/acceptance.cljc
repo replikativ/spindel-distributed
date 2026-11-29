@@ -199,12 +199,15 @@
          {:authorize (fn [{:keys [principal]}]
                        (or (not (:server? side)) (= (:sub client-principal) (:sub principal))))})
         (dist/middleware
-         (cond-> {:on-session (fn [s]
-                                (if (= anonymous-id (:remote-id s))
-                                  (packet! (:anonymous side) s)
-                                  (packet! (:sessions side) s)))
-                  :authorize #(authorize side %)}
-           (not (:server? side)) (assoc :principal-fn (constantly server-principal))))
+         {:on-session (fn [s]
+                        (if (= anonymous-id (:remote-id s))
+                          (packet! (:anonymous side) s)
+                          (packet! (:sessions side) s)))
+          :authorize #(authorize side %)
+          :principal-fn (if (:server? side) :kabel/principal (constantly server-principal))
+          :encode-error (fn [_ error]
+                          {:message (ex-message error)
+                           :remote-type (:type (ex-data error))})})
         (wire-fixture side)
         socket-auth))
 
@@ -285,10 +288,15 @@
 (defn- barrier! [side session phase]
   (a/go
     (try
-      (let [out (:out session)
-            [sent? port] (a/alts! [[out {:type ::barrier :at phase}] (a/timeout 12000)])]
-        (check (and (= out port) sent?) (str "send barrier " phase)))
-      (take! (event side [:barrier phase]))
+      (let [arrival (event side [:barrier phase])
+            out (:out session)]
+        ;; The dialing side owns disconnect. It waits for the JVM to observe
+        ;; its readiness before the JVM acknowledges the barrier.
+        (when (:server? side) (take! arrival))
+        (let [[sent? port] (a/alts! [[out {:type ::barrier :at phase}] (a/timeout 12000)])]
+          (check (and (= out port) sent?) (str "send barrier " phase)))
+        (when-not (:server? side) (take! arrival))
+        true)
       (catch #?(:clj Throwable :cljs :default) e e))))
 
 (defn attach-owner! [side peer]
@@ -330,11 +338,12 @@
     (try
       (let [{:keys [world remote-world]} side
             scope [session remote-world]
-            expected (if (:server? side) client-principal server-principal)
+            expected (:principal side)
             [id failed?] (take! (call! world query scope :identity nil nil))]
         (check (and (not failed?) (= expected (select-keys (:principal id) (keys expected))) (= remote-world (:world id))
-                    (= {:principal (:principal id) :peer-id (:remote-id session) :epoch (:remote-epoch session)}
-                       (:session id))) "verified identity and named world after suspension")
+                    (= {:principal (:principal id) :peer-id (:peer-id side) :epoch (:local-epoch session)}
+                       (:session id))) (str "verified identity and named world after suspension "
+                                            (pr-str (if failed? [(ex-message id) (ex-data id)] id))))
         (doseq [v [nil false :ok]]
           (check (= [v false] (take! (call! world query scope :echo nil v))) "wire value"))
         (expect-error ::dist/unknown-world (take! (call! world query [session :missing] :echo nil nil)))
@@ -420,7 +429,6 @@
             (take! (dist/stop-session! session))
             (check (= {:active? false :closed? true :pending 0 :incoming 0}
                       (dist/session-status session)) "old epoch has zero handlers")
-            (take! (wait-pubsub-retired (:peer session) (owner-topic remote-world)))
             (v2/write! source 2)
             true
             (finally
@@ -438,6 +446,7 @@
         (when-not server?
           (check (= [:routed false] (take! (call! world query [server-id remote-world] :echo nil :routed)))
                  "designated peer routes to the replacement epoch"))
+        (take! (barrier! side session :replica-resume))
         (take! (subscribe! side session 2))
         (take! (barrier! side session :publish))
         (v2/write! source 3)

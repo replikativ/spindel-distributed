@@ -27,7 +27,8 @@
        @free)))
 
 (defn spin-remote
-  "A remote block inside defn-spin-remote. Scope is a peer id or [peer-id world-id]."
+  "A remote block inside defn-spin-remote. Scope is a peer id, a session,
+   or [either world-id]."
   [_scope _args & _body]
   (throw (ex-info "spin-remote must be used inside defn-spin-remote" {})))
 

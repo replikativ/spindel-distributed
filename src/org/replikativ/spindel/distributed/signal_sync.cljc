@@ -285,6 +285,19 @@
   [peer topic]
   (pubsub/unsubscribe! peer #{topic}))
 
+(defn- after-previous-subscription! [{:keys [peer closed]} topic subscribe!]
+  ;; Kabel reserves one subscription per peer/topic. When a peer atom is
+  ;; reused, the old connection's pub/sub loop may retire after RPC has closed.
+  (let [available (chan)
+        check #(when-not (pubsub/subscription peer topic) (close! available))]
+    (add-watch peer available (fn [& _] (check)))
+    (check)
+    (a/go
+      (try
+        (let [[_ port] (a/alts! [closed available (a/timeout dist/*timeout-ms*)] :priority true)]
+          (when (= port available) (subscribe!)))
+        (finally (remove-watch peer available))))))
+
 (defn subscribe-session-signal!
   "Resume a receive-only replica on an activated RPC session. Reuse the same
    signal and call once after each authentication. Repeated calls for its topic
@@ -301,11 +314,15 @@
                      (-handshake-items [_ _] (doto (chan) close!))
                      (-apply-handshake-item [_ item] (apply-incoming! base item))
                      (-apply-publish [_ item] (apply-incoming! base item)))]
-      (pubsub/direct-subscribe!
-       (:peer session) #{topic}
-       {:out (:out session)
-        :strategies {topic strategy}
-        :on-handshake-complete (fn [topic]
-                                 (when (and on-handshake-complete (current?) (compare-and-set! ready? false true))
-                                   (on-handshake-complete topic)))})))
+      (after-previous-subscription!
+       session topic
+       (fn []
+         (pubsub/direct-subscribe!
+          (:peer session) #{topic}
+          {:out (:out session)
+           :strategies {topic strategy}
+           :on-handshake-complete (fn [topic]
+                                    (when (and on-handshake-complete (current?)
+                                               (compare-and-set! ready? false true))
+                                      (on-handshake-complete topic)))})))))
   signal)
