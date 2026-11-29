@@ -34,7 +34,7 @@
 #?(:clj
    (defmacro defn-spin-remote
      "Define a function returning a v2 spin. Each (spin-remote scope [args] body)
-      registers body in distributed-scope, and passes only the listed arguments
+      registers body as an RPC task, and passes only the listed arguments
       to it. Set ^:no-validate on the function name to skip free-variable analysis."
      {:style/indent [1 :form [1]]}
      [fn-name args & body]
@@ -58,8 +58,9 @@
                        arg-map (into {} (map (juxt keyword identity)) explicit-args)]
                    (swap! registrations conj
                           `(dist/register-remote-spin!
-                            '~id (fn [{:keys ~explicit-args}] (v2/spin ~@remote-body))))
-                   `(v2/await-op (dist/remote-op ~scope '~id ~arg-map))))
+                            '~id (fn [{:keys ~explicit-args}] (v2/task ~@remote-body))))
+                   `(v2/await-op (dist/remote-op ~scope '~id ~arg-map
+                                                 {:read-only? ~(boolean (:read-only (meta form)))}))))
                form))
            body (walk/postwalk rewrite (cons 'do body))]
        `(do

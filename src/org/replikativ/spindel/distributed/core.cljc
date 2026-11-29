@@ -1,10 +1,11 @@
 (ns org.replikativ.spindel.distributed.core
-  "Spindel v2 RPC over the distributed-scope function registry and Kabel."
+  "Authenticated Spindel v2 calls over a physical Kabel connection."
   (:require #?(:clj [clojure.core.async :as a]
                :cljs [cljs.core.async :as a :include-macros true])
             [is.simm.distributed-scope :as ds]
-            [kabel.remote :as remote]
-            [org.replikativ.spindel.v2.core :as v2 :include-macros true]))
+            [kabel.authorize :as authz]
+            [org.replikativ.spindel.v2.core :as v2 :include-macros true]
+            [superv.async :as superv]))
 
 (defonce ^:private worlds (atom {}))
 
@@ -33,7 +34,7 @@
 (defonce ^:private system-peer (atom nil))
 
 (defn set-system-peer!
-  "Set the local Kabel peer for outbound calls. Pass nil on shutdown."
+  "Select the local Kabel peer used to resolve outbound peer ids. Pass nil on shutdown."
   [peer]
   (reset! system-peer peer))
 
@@ -48,7 +49,15 @@
   "Default RPC deadline in milliseconds. The receiver also bounds each call."
   30000)
 
+(def ^:dynamic *session* nil)
+
+(defn current-session
+  "Receiver-verified principal, peer id and epoch of the current invocation."
+  []
+  *session*)
+
 (v2/convey *timeout-ms*)
+(v2/convey *session*)
 (v2/convey ds/*principal*)
 
 (def ^:private max-timeout-ms 300000)
@@ -56,22 +65,18 @@
 (defn- valid-timeout? [ms]
   (and (integer? ms) (<= 1 ms max-timeout-ms)))
 
-(defn- timeout-error [fn-name ms]
-  (ex-info "Remote invocation timed out"
-           {:type ::timeout :fn-name fn-name :timeout-ms ms}))
-
 (defn- throwable? [x]
   (instance? #?(:clj Throwable :cljs js/Error) x))
 
-(defn- failure [x]
-  (if (throwable? x) x (ex-info "Remote body threw a non-error value" {:thrown x})))
+(defn- packet! [ch packet]
+  (a/put! ch packet)
+  ch)
 
 (defn channel-op
   "An await-op start function for a single core.async take. A closed channel
    resolves to nil and a Throwable or JS Error rejects the operation."
   [ch]
   (fn [resolve reject]
-    ;; The private port makes the pending take withdrawable without closing ch.
     (let [cancel (a/chan)]
       (v2/on-cancel! #(a/close! cancel))
       (a/go
@@ -81,133 +86,362 @@
             (throwable? value) (reject value)
             :else (resolve value)))))))
 
-;; Each call has a cancellation latch. A cancellation can win the race with
-;; authorization of the original request. Keep that latch until the original
-;; consumes it or its deadline expires. No engine objects are stored here.
-(defonce ^:private calls (atom {}))
-
-(defn- forget-call! [id slot]
-  (swap! calls #(if (identical? slot (get % id)) (dissoc % id) %)))
-
-(defn- cancel-call! [id ms]
-  (let [new-slot {:cancel (a/chan) :started? false}
-        [before after] (swap-vals! calls #(if (contains? % id) % (assoc % id new-slot)))
-        slot (get after id)]
-    (a/close! (:cancel slot))
-    (when-not (contains? before id)
-      (a/take! (a/timeout ms) (fn [_] (forget-call! id slot))))
-    :cancelled))
-
-(defn- claim-call! [id]
-  (let [fresh (a/chan)
-        [before after] (swap-vals! calls
-                                   (fn [m]
-                                     (let [slot (get m id)]
-                                       (if (:started? slot)
-                                         m
-                                         (assoc m id {:cancel (or (:cancel slot) fresh)
-                                                      :started? true})))))]
-    (when-not (:started? (get before id))
-      (get after id))))
-
-(defn- start-body! [factory w args reply]
-  (let [h (binding [v2/*world* w] (factory args))]
-    (try
-      (let [withdraw (v2/value-async h (fn [v err?] (a/put! reply [v err?])))]
-        (fn []
-          (try (withdraw) (finally (v2/release! h)))))
-      (catch #?(:clj Throwable :cljs :default) e
-        (v2/release! h)
-        (throw e)))))
-
-(defn- serve-call [id fn-name factory args ms]
-  (if-let [{:keys [cancel] :as slot} (claim-call! id)]
-    (let [deadline (a/timeout ms)
-          principal ds/*principal*]
-      (a/go
-        (try
-          (let [[_ port] (a/alts! [cancel] :default ::start)]
-            (if (= port cancel)
-              (ex-info "Remote invocation cancelled" {:type ::cancelled})
-              (let [reply (a/promise-chan)
-                    stop! (binding [ds/*principal* principal]
-                            (start-body! factory
-                                         (or (get-world (::world-id args))
-                                             (throw (ex-info "No world registered for remote invocation"
-                                                             {:type ::unknown-world
-                                                              :world-id (::world-id args)})))
-                                         args reply))]
-                (try
-                  (let [[[value failed?] port] (a/alts! [reply cancel deadline] :priority true)]
-                    (cond
-                      (= port cancel) (ex-info "Remote invocation cancelled" {:type ::cancelled})
-                      (= port deadline) (timeout-error fn-name ms)
-                      (or failed? (throwable? value)) (failure value)
-                      :else {::value value}))
-                  (finally (stop!))))))
-          (catch #?(:clj Throwable :cljs :default) e (failure e))
-          (finally (forget-call! id slot)))))
-    (ex-info "Duplicate RPC request" {:type ::duplicate-request})))
+(defonce ^:private factories (atom {}))
 
 (defn register-remote-spin!
-  "Register a named (fn [args] …) that creates a v2 spin in the addressed world.
-   The same registry and authorization gate serve starts and cancellations."
+  "Register an endpoint factory (fn [args] task-handle) in the addressed world.
+   The factory creates one owned v2 task for each invocation."
   [fn-name factory]
-  (ds/register-remote-fn!
-   fn-name
-   (fn [args]
-     (let [{:keys [request-id timeout-ms cancel?]} (::call args)]
-       (if (and (uuid? request-id) (valid-timeout? timeout-ms))
-         (let [id [fn-name (:sub ds/*principal*) request-id]]
-           (if cancel?
-             (cancel-call! id timeout-ms)
-             (serve-call id fn-name factory args timeout-ms)))
-         (ex-info "Invalid Spindel RPC control data" {:type ::invalid-request}))))))
+  (swap! factories assoc fn-name factory)
+  fn-name)
 
-(defn- invoke [peer remote-id fn-name args ms]
-  (if (or (= remote-id (:id @peer)) (remote/connected? peer remote-id))
-    (remote/invoke peer remote-id fn-name args {:timeout-ms ms})
-    (throw (ex-info "Not connected to remote peer"
-                    {:type :kabel.remote/not-connected :remote remote-id}))))
+(defrecord Session [peer out local-epoch remote-epoch remote-id remote-principal state closed done])
+
+(defn session
+  "Find the activated RPC session for a remote peer id."
+  [peer remote-id]
+  (get-in @peer [::sessions remote-id]))
+
+(defn session-active?
+  "True while outbound dispatch is enabled on this session."
+  [session]
+  (let [{:keys [subject closed?]} @(:state session)]
+    (and (some? subject) (not closed?))))
+
+(defn session-status
+  "Snapshot of RPC lifecycle and handler counts for this connection."
+  [session]
+  (let [{:keys [pending incoming closed? subject]} @(:state session)]
+    {:active? (and (some? subject) (not closed?))
+     :closed? (boolean closed?)
+     :pending (count pending)
+     :incoming (count incoming)}))
+
+(defn- check-drained! [{:keys [state done]}]
+  (let [{:keys [retired? pending incoming]} @state]
+    (when (and retired? (empty? pending) (empty? incoming))
+      (a/close! done))))
+
+(defn- forget! [session table id]
+  (swap! (:state session) update table dissoc id)
+  (check-drained! session))
+
+(defn- with-peer [peer f]
+  #?(:clj (locking peer (f))
+     :cljs (f)))
+
+(defn stop-session!
+  "Close an RPC connection and signal its workers. Returns a channel that
+   closes once pending calls and incoming tasks have drained. Idempotent."
+  [{:keys [peer remote-id state closed out done] :as session}]
+  (let [retire? (with-peer
+                  peer
+                  (fn []
+                    (when-not (:closed? @state)
+                      (swap! state #(-> % (assoc :closed? true) (dissoc :topics)))
+                      (swap! peer (fn [p]
+                                    (if (identical? session (get-in p [::sessions remote-id]))
+                                      (update p ::sessions dissoc remote-id)
+                                      p)))
+                      true)))]
+    (when retire?
+      (a/close! closed)
+      (a/close! out)
+      (swap! state assoc :retired? true)
+      (check-drained! session)))
+  done)
+
+(defn activate-session!
+  "Activate outbound RPC after the embedder authenticates this connection.
+   principal is the local principal accepted by the remote, with a :sub.
+   Repeating activation for the same subject is idempotent."
+  [{:keys [peer remote-id state] :as session} {:keys [sub]}]
+  (when-not (some? sub)
+    (throw (ex-info "Activate RPC with an authenticated subject" {:type ::authentication-required})))
+  (let [old (with-peer
+              peer
+              (fn []
+                (let [{:keys [subject closed?]} @state]
+                  (cond
+                    closed?
+                    (throw (ex-info "RPC connection has closed" {:type ::disconnected}))
+
+                    (nil? subject)
+                    (let [previous (get-in @peer [::sessions remote-id])]
+                      (swap! state assoc :subject sub)
+                      (swap! peer assoc-in [::sessions remote-id] session)
+                      previous)
+
+                    (not= sub subject)
+                    (throw (ex-info "A new subject requires a new connection" {:type ::wrong-principal}))))))]
+    (when old
+      (stop-session! old))
+    session))
+
+(defn ^:no-doc reserve-subscription!
+  "Claim a signal topic for a single authenticated session."
+  [{:keys [state]} topic]
+  (let [[before after]
+        (swap-vals! state
+                    (fn [s]
+                      (if (and (some? (:subject s)) (not (:closed? s)))
+                        (update s :topics (fnil conj #{}) topic)
+                        s)))]
+    (and (contains? (:topics after) topic)
+         (not (contains? (:topics before) topic)))))
+
+(defn- frame [session kind id]
+  {:type kind :request-id id
+   :from (:local-epoch session) :to (:remote-epoch session)})
+
+(defn- same-connection? [session msg]
+  (and session
+       (= (:local-epoch session) (:to msg))
+       (= (:remote-epoch session) (:from msg))))
+
+(defn- error-packet [type message]
+  {:status :error :type type :message message})
+
+(defn- local-error [type message data]
+  (ex-info message (assoc data :type type)))
+
+(defn- loss [kind type message]
+  (if (= :mutation kind)
+    (assoc (error-packet ::commit-unknown "Mutation outcome is unknown. Reconcile its authoritative state.")
+           :cause type)
+    (error-packet type message)))
+
+(defn- remote-error [{:keys [encode-error]} ctx error]
+  (let [packet (error-packet ::remote-error "Remote body failed")]
+    (if encode-error
+      (try
+        (let [{:keys [message remote-type data] :as details} (encode-error ctx error)]
+          (cond-> packet
+            (string? message) (assoc :message message)
+            (keyword? remote-type) (assoc :remote-type remote-type)
+            (contains? details :data) (assoc :data data)))
+        (catch #?(:clj Throwable :cljs :default) _ packet))
+      (cond-> packet
+        (keyword? (:type (ex-data error))) (assoc :remote-type (:type (ex-data error)))))))
+
+(defn- stopped-packet [port deadline kind]
+  (if (= port deadline)
+    (loss kind ::timeout "Remote invocation timed out")
+    (error-packet ::cancelled "Remote invocation cancelled")))
+
+(defn- run-task [factory world ctx cancel closed deadline kind opts]
+  (a/go
+    (try
+      (let [[_ port] (a/alts! [cancel closed deadline] :default nil)]
+        (if (not= port :default)
+          (stopped-packet port deadline kind)
+          (let [{:keys [principal arg-map]} ctx
+                h (binding [v2/*world* world ds/*principal* principal
+                            *session* (select-keys ctx [:principal :peer-id :epoch])]
+                    (factory arg-map))]
+            (try
+              (let [reply (a/promise-chan)
+                    withdraw (v2/value-async h (fn [v err?] (packet! reply [v err?])))]
+                (try
+                  (let [[[v err?] port] (a/alts! [cancel closed deadline reply] :priority true)]
+                    (cond
+                      (not= port reply) (do (v2/cancel-task! h)
+                                            (stopped-packet port deadline kind))
+                      err? (remote-error opts ctx v)
+                      :else {:status :ok :value v}))
+                  (finally (withdraw))))
+              (catch #?(:clj Throwable :cljs :default) error
+                (v2/cancel-task! h)
+                (remote-error opts ctx error))
+              (finally
+                (let [joined (a/promise-chan)]
+                  (v2/on-joined h #(a/close! joined))
+                  (a/<! joined)
+                  (v2/release! h)))))))
+      (catch #?(:clj Throwable :cljs :default) error (remote-error opts ctx error)))))
+
+(defn- invocation-result
+  [{:keys [closed remote-id remote-epoch]}
+   {:keys [request-id subject fn-name world-id arg-map timeout-ms kind]}
+   principal cancel deadline {:keys [authorize] :as opts}]
+  (a/go
+    (let [ctx {:op :invoke :fn-name fn-name :world-id (or world-id :default)
+               :arg-map (when (map? arg-map) (dissoc arg-map :kabel/principal))
+               :principal principal :peer-id remote-id :epoch remote-epoch}]
+      (cond
+        (not (and (uuid? request-id) (symbol? fn-name) (map? arg-map)
+                  (valid-timeout? timeout-ms) (#{:read :mutation} kind)))
+        (error-packet ::invalid-request "Invalid RPC request")
+
+        (nil? (:sub principal))
+        (error-packet ::authentication-required "Authentication required")
+
+        (not= subject (:sub principal))
+        (error-packet ::wrong-principal "Call subject differs from the authenticated subject")
+
+        :else
+        (let [decision (try
+                         (when authorize (authorize ctx))
+                         (catch #?(:clj Throwable :cljs :default) _ false))
+              [allowed? port] (if (authz/channel? decision)
+                                (a/alts! [cancel closed deadline decision] :priority true)
+                                (a/alts! [cancel closed deadline] :default decision))]
+          (cond
+            (or (= port cancel) (= port closed) (= port deadline))
+            (stopped-packet port deadline kind)
+
+            (or (not allowed?) (throwable? allowed?))
+            (error-packet ::not-authorized "Call denied")
+
+            :else
+            (if-let [world (get-world world-id)]
+              (if-let [factory (get @factories fn-name)]
+                (a/<! (run-task factory world ctx cancel closed deadline kind opts))
+                (error-packet ::unknown-function "Unknown remote endpoint"))
+              (assoc (error-packet ::unknown-world "Unknown RPC world")
+                     :world-id (:world-id ctx)))))))))
+
+(defn- receive-invoke!
+  [{:keys [state closed out] :as session}
+   {:keys [request-id subject timeout-ms] :as msg} principal opts]
+  (let [cancel (a/chan)
+        [_ after]
+        (swap-vals! state
+                    (fn [s]
+                      (if (or (:closed? s) (contains? (:incoming s) request-id))
+                        s
+                        (assoc-in s [:incoming request-id] {:cancel cancel :subject subject}))))]
+    (when (identical? cancel (get-in after [:incoming request-id :cancel]))
+      (a/go
+        (let [deadline (a/timeout (if (valid-timeout? timeout-ms) timeout-ms max-timeout-ms))]
+          (try
+            (let [result (a/<! (invocation-result session msg principal cancel deadline opts))]
+              (a/alts! [closed [out (assoc (frame session ::result request-id) :result result)] deadline]
+                       :priority true))
+            (finally (forget! session :incoming request-id))))))))
+
+(defn- receive-frame! [session {:keys [type request-id subject result] :as msg} opts]
+  (when (same-connection? session msg)
+    (case type
+      ::result
+      (when-let [reply (get-in @(:state session) [:pending request-id])]
+        (packet! reply (if (map? result) result {})))
+
+      ::invoke
+      (receive-invoke! session msg ((:principal-fn opts) msg) opts)
+
+      ::cancel
+      (let [principal ((:principal-fn opts) msg)
+            slot (get-in @(:state session) [:incoming request-id])]
+        (when (and slot (some? subject) (= subject (:sub principal) (:subject slot)))
+          (a/close! (:cancel slot)))))))
+
+(defn middleware
+  "Kabel middleware for Spindel RPC. Compose outside trusted auth ingress.
+   :authorize receives the invocation context and returns a boolean or channel.
+   :principal-fn defaults to the verified :kabel/principal envelope entry.
+   :on-session receives a session handle on the remote hello.
+   :encode-error receives the context and Throwable and returns wire-safe details."
+  [{:keys [on-session] :as opts}]
+  (let [opts (merge {:principal-fn :kabel/principal} opts)]
+    (fn [[S peer [in out]]]
+      (let [new-in (a/chan)
+            current (volatile! nil)
+            halted (a/chan)
+            epoch (random-uuid)
+            abort (superv/-abort S)]
+        (a/put! out {:type ::hello :peer-id (:id @peer) :epoch epoch})
+        (a/go
+          (try
+            (loop []
+              (let [[msg port] (a/alts! [halted abort in] :priority true)]
+                (when (and (= port in) msg)
+                  (case (:type msg)
+                    ::hello
+                    (when (and (nil? @current) (uuid? (:epoch msg)) (some? (:peer-id msg)))
+                      (let [session (->Session peer out epoch (:epoch msg) (:peer-id msg)
+                                               ((:principal-fn opts) msg)
+                                               (atom {}) halted (a/promise-chan))]
+                        (vreset! current session)
+                        (when on-session (on-session session))))
+
+                    (::invoke ::cancel ::result) (receive-frame! @current msg opts)
+                    (a/alts! [halted abort [new-in msg]] :priority true))
+                  (recur))))
+            (finally
+              (if-let [s @current]
+                (stop-session! s)
+                (do (a/close! halted) (a/close! out)))
+              (a/close! new-in))))
+        [S peer [new-in out]]))))
+
+(defn- enqueue! [{:keys [state]} id reply]
+  (let [[_ after] (swap-vals! state
+                              (fn [s]
+                                (if (and (some? (:subject s)) (not (:closed? s)))
+                                  (assoc-in s [:pending id] reply)
+                                  s)))]
+    (when (identical? reply (get-in after [:pending id]))
+      (:subject after))))
+
+(defn- wire-result [{:keys [status type message value] :as result} id fn-name]
+  (let [data {:request-id id :fn-name fn-name}]
+    (cond
+      (and (= :ok status) (contains? result :value)) [:ok value]
+      (and (= :error status) (keyword? type) (string? message))
+      [:error (ex-info message (merge (dissoc result :status :message) data))]
+      :else [:error (local-error ::invalid-reply "Invalid RPC reply" data)])))
 
 (defn remote-op
-  "An await-op start function that invokes a registered remote spin.
-   scope is a peer id or [peer-id world-id]. Cancelling sends a cancellation to
-   the same authorized endpoint. The server deadline bounds orphaned work
-   when the connection breaks."
-  [scope fn-name args]
-  (fn [resolve reject]
-    (let [[remote-id world-id] (if (vector? scope) scope [scope nil])
-          peer (get-system-peer)
-          ms *timeout-ms*
-          _ (when-not (valid-timeout? ms)
-              (throw (ex-info "Invalid RPC deadline" {:type ::invalid-timeout :timeout-ms ms})))
-          wire-args (assoc args ::world-id world-id
-                           ::call {:request-id (random-uuid) :timeout-ms ms})
-          cancel (a/chan)
-          deadline (a/timeout ms)
-          reply (invoke peer remote-id fn-name wire-args ms)]
-      (v2/on-cancel! #(a/close! cancel))
-      (a/go
-        (try
-          (let [[value port] (a/alts! [reply cancel deadline] :priority true)]
-            (cond
-              (= port reply)
-              (cond
-                (throwable? value) (reject value)
-                (and (map? value) (contains? value ::value)) (resolve (::value value))
-                :else (reject (ex-info "Remote invocation returned an invalid reply"
-                                       {:type ::invalid-reply :fn-name fn-name})))
-
-              (= port cancel)
-              (do
-                ;; The original response is produced after its demand and handle
-                ;; are dropped. Wait only within the original deadline.
-                (try
-                  (invoke peer remote-id fn-name (assoc-in wire-args [::call :cancel?] true) ms)
-                  (catch #?(:clj Throwable :cljs :default) _ nil))
-                (a/alts! [reply deadline] :priority true)
-                (resolve nil))
-
-              :else (reject (timeout-error fn-name ms))))
-          (catch #?(:clj Throwable :cljs :default) e (reject e)))))))
+  "An await-op start function for a remote spin. Scope is a peer id, a session,
+   or [either world-id]. Mutations are the default."
+  ([scope fn-name args] (remote-op scope fn-name args {}))
+  ([scope fn-name args {:keys [read-only?]}]
+   (fn [resolve reject]
+     (let [[target world-id] (if (vector? scope) scope [scope nil])
+           session (if (instance? Session target) target (session (get-system-peer) target))
+           ms *timeout-ms*
+           kind (if read-only? :read :mutation)
+           id (random-uuid)
+           data {:request-id id :fn-name fn-name}
+           cancel (a/chan)
+           reply (a/promise-chan)]
+       (when-not (valid-timeout? ms)
+         (throw (local-error ::invalid-timeout "Invalid RPC deadline" (assoc data :timeout-ms ms))))
+       (v2/on-cancel! #(a/close! cancel))
+       (if-some [subject (when session (enqueue! session id reply))]
+         (let [{:keys [closed out]} session
+               deadline (a/timeout ms)
+               request (assoc (frame session ::invoke id)
+                              :subject subject :fn-name fn-name :world-id world-id
+                              :arg-map args :kind kind :timeout-ms ms)]
+           (a/go
+             (let [[tag value]
+                   (try
+                     (let [[accepted? port] (a/alts! [cancel closed deadline [out request]] :priority true)]
+                       (cond
+                         (= port cancel) [:ok nil]
+                         (= port deadline) [:error (local-error ::timeout "Call expired before dispatch" data)]
+                         (not accepted?) [:error (local-error ::disconnected "RPC connection closed before dispatch" data)]
+                         :else
+                         (let [[result port] (a/alts! [reply cancel closed deadline] :priority true)]
+                           (cond
+                             (= port reply) (wire-result result id fn-name)
+                             (= port cancel)
+                             (do (a/put! out (assoc (frame session ::cancel id) :subject subject))
+                                 [:ok nil])
+                             :else
+                             (do
+                               (when (= port deadline)
+                                 (a/put! out (assoc (frame session ::cancel id) :subject subject)))
+                               (wire-result (if (= port closed)
+                                              (loss kind ::disconnected "RPC connection closed before the result")
+                                              (loss kind ::timeout "RPC call expired after dispatch"))
+                                            id fn-name))))))
+                     (catch #?(:clj Throwable :cljs :default) error [:error error])
+                     (finally (forget! session :pending id)))]
+               (if (= tag :ok) (resolve value) (reject value)))))
+         (reject (local-error (if (and session (not (:closed? @(:state session))))
+                                ::authentication-required
+                                ::disconnected)
+                              "No active RPC session" data)))))))
