@@ -16,7 +16,8 @@
     out))
 
 (defn -main [url mode]
-  (let [client (peer/client-peer S c/client-id c/mw)
+  (let [sessions (a/promise-chan)
+        client (peer/client-peer S c/client-id (c/rpc-mw sessions))
         w (v2/world)
         signal (binding [v2/*world* w] (v2/signal #{}))
         ready (a/promise-chan)
@@ -29,12 +30,15 @@
             (try
               (let [[id] (a/alts! [(remote/connect S client url) deadline])]
                 (assert (= c/server-id id))
+                (let [[session] (a/alts! [sessions deadline])]
+                  (assert session)
+                  (dist/activate-session! session c/smoke-principal))
                 (dist/set-system-peer! client)
                 (let [scope (if fork? [id :fork] id)
                       [reply] (a/alts! [(outcome (binding [v2/*world* w] (c/calculate scope 41))) deadline])
                       [[error failed?]] (a/alts! [(outcome (binding [v2/*world* w] (c/calculate scope -1))) deadline])]
                   (assert (= [[42 (if fork? :fork :root)] false] reply))
-                  (assert (and failed? (= ::c/negative (:type (ex-data error))))))
+                  (assert (and failed? (= ::c/negative (:remote-type (ex-data error))))))
                 (c/sync-values! client signal false #(a/put! ready %))
                 (let [[topic] (a/alts! [ready deadline])
                       [value] (a/alts! [(:port values) deadline])]

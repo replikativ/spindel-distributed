@@ -2,6 +2,7 @@
   (:require #?(:clj [clojure.core.async :as a]
                :cljs [cljs.core.async :as a :include-macros true])
             [is.simm.distributed-scope :as ds]
+            [org.replikativ.spindel.distributed.core :as dist]
             [kabel.pubsub :as pubsub]
             [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote] :include-macros true]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
@@ -12,6 +13,15 @@
 (def topic :cross-runtime/values)
 
 (def mw (comp (pubsub/make-pubsub-peer-middleware {}) ds/remote-middleware))
+
+(def smoke-principal {:sub "smoke-test"})
+
+(defn rpc-mw [sessions]
+  (comp (pubsub/make-pubsub-peer-middleware {})
+        ds/remote-middleware
+        (dist/middleware {:principal-fn (constantly smoke-principal)
+                          :authorize (constantly true)
+                          :on-session #(a/put! sessions %)})))
 
 (defn sync-values! [peer signal owner? on-ready]
   (ss/sync-signal! peer topic signal
@@ -28,8 +38,8 @@
 
 (defn-spin-remote calculate [scope n]
   (spin-remote scope [n]
-    (if (neg? n)
-      (throw (ex-info "negative value" {:type ::negative}))
-      [(inc n) (v2/get-in-world (v2/current-world) [:kind])])))
+               (if (neg? n)
+                 (throw (ex-info "negative value" {:type ::negative}))
+                 [(inc n) (v2/get-in-world (v2/current-world) [:kind])])))
 
 (defn url [port] (str "ws://127.0.0.1:" port))

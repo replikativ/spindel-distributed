@@ -15,8 +15,8 @@
 
 (defn -main [& [_ ready-file]]
   (let [store (-> (g/gset durable/gid
-                         {:store-config {:backend :file :path durable/server-path :id (random-uuid)}}
-                         {:sync? true})
+                          {:store-config {:backend :file :path durable/server-path :id (random-uuid)}}
+                          {:sync? true})
                   (g/conj :alpha) (g/conj :beta))
         w (v2/world)
         signal (binding [v2/*world* w] (v2/signal store))

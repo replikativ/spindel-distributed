@@ -9,6 +9,13 @@
        :ns-regexp "-test$"
        :compiler-options {:elide-asserts false
                           :closure-warnings {:useless-code :off}}}
+  :acceptance-node {:target :node-script
+                    :output-to "target/acceptance-node.js"
+                    :main org.replikativ.spindel.distributed.acceptance-client/-main}
+  :acceptance-browser {:target :browser
+                       :output-dir "target/acceptance-browser"
+                       :asset-path "/js"
+                       :modules {:main {:entries [org.replikativ.spindel.distributed.acceptance-client]}}}
   :cross-runtime-client {:target :node-script
                          :output-to "target/cross-runtime-client.js"
                          :main org.replikativ.spindel.distributed.cross-runtime-client/-main}

@@ -1,13 +1,21 @@
 version: 2.1
 orbs:
   tools: replikativ/clj-tools@0
+  browser-tools: circleci/browser-tools@2.4.2
+  node: circleci/node@7.2.1
 jobs:
   test:
     executor: tools/clojurecli
     steps:
       - checkout
+      - node/install:
+          node-version: '24.15.0'
       - run: npm ci --no-audit --no-fund
+      - browser-tools/install_chrome
+      - run: clojure -J-Xmx1g -M:format
       - run: clojure -J-Xmx1g -X:test
+      - run: test/scripts/acceptance.sh node
+      - run: test/scripts/acceptance.sh browser
       - run: clojure -J-Xmx1g -M:cljs -m shadow.cljs.devtools.cli release ci
       - run: node out/ci-tests.js
       - run: test/scripts/cross-runtime.sh

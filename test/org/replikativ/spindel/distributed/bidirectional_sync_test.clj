@@ -74,7 +74,7 @@
       (let [expected #{:s0 :a0 :s1 :a1 :b1}]
         (doseq [signal signals]
           (let [value (await-value signal #(and (= expected (g/elements %))
-                                                 (empty? (yc/delta-of %))))]
+                                                (empty? (yc/delta-of %))))]
             (is (= expected (g/elements value)))))))))
 
 (deftest server-export-applies-only-ops

@@ -18,7 +18,7 @@
         child (when fork? (v2/fork! w))
         url (c/url (free-port))
         server (peer/server-peer S (http-kit/create-http-kit-handler! S url c/server-id)
-                                 c/server-id c/mw)
+                                 c/server-id (c/rpc-mw (a/chan (a/sliding-buffer 1))))
         [_ bus-out] (get-in @server [:volatile :chans])
         disconnected (a/chan 1)
         subscribed (c/when-value signal #(contains? % :cljs))

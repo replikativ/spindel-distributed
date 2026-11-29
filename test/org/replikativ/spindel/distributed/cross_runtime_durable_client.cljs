@@ -16,7 +16,7 @@
 (defn- open-gset []
   (cps/->chan
    (g/gset durable/gid {:store-config {:backend :file :path durable/client-path
-                                      :id durable/client-store-id}}
+                                       :id durable/client-store-id}}
            {:sync? false})))
 
 (defn -main [url _mode]

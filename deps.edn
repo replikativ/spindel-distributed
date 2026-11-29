@@ -16,6 +16,11 @@
                       org.replikativ/persistent-sorted-set {:mvn/version "0.5.145" :exclusions [is.simm/partial-cps]}}
          :jvm-opts ["-Dspindel.v2.check-writes=true"]
          :exec-fn cognitect.test-runner.api/test}
+  :acceptance-server {:main-opts ["-m" "org.replikativ.spindel.distributed.acceptance-server"]}
+  :format {:extra-deps {cljfmt/cljfmt {:mvn/version "0.9.2"}}
+           :main-opts ["-m" "cljfmt.main" "check" "src" "test"]}
+  :ffix {:extra-deps {cljfmt/cljfmt {:mvn/version "0.9.2"}}
+         :main-opts ["-m" "cljfmt.main" "fix" "src" "test"]}
   :cross-server {:main-opts ["-m" "org.replikativ.spindel.distributed.cross-runtime-server"]}
   :cross-fork-server {:main-opts ["-m" "org.replikativ.spindel.distributed.cross-runtime-server" "fork"]}
   :cross-durable-server {:main-opts ["-m" "org.replikativ.spindel.distributed.cross-runtime-durable-server"]}
