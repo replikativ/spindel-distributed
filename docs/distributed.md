@@ -1,50 +1,7 @@
 # Distributed RPC and signal sync
 
-## RPC
-
-Configure Kabel peers with `is.simm.distributed-scope/remote-middleware`.
-Start serving on the receiving peer with
-`is.simm.distributed-scope/invoke-on-peer`. Use its `:authorize-fn` option to
-apply the application's policy to calls received over the network. Before
-making an outbound call, set the local peer with `dist/set-system-peer!`.
-
-```clojure
-(ns example.rpc
-  (:require [org.replikativ.spindel.distributed.core :as dist]
-            [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote]]
-            [org.replikativ.spindel.v2.core :as v2]))
-
-(defn-spin-remote double-on [scope x]
-  (spin-remote scope [x] (* 2 x)))
-```
-
-Load the namespace on both peers. On the receiver, use
-`(dist/register-world! :default server-world)`. A scope of the form
-`[peer-id world-id]` targets a named world. The arguments in the
-`spin-remote` vector cross the wire. The body runs under the target world
-and uses v2 effects such as `v2/await`, `v2/track` and `v2/offload`.
-
-The local function returns a v2 computation. Bind the caller world when
-creating it, then use `v2/await` in a body or
-`(v2/value-async handle (fn [value error?] ...))` on the host. The host can
-release an owned handle with `v2/release!`. On shutdown, unregister the
-world with `dist/unregister-world!`, release it with `v2/release-world!`
-and clear the peer with `(dist/set-system-peer! nil)`.
-
-Calls use `dist/*timeout-ms*`, which defaults to 30 seconds and accepts
-1–300,000 milliseconds. Bind it when creating the calling computation to
-choose a different deadline. Cancelling the caller's task withdraws the
-local demand and sends cancellation to the same registered endpoint, with
-the same wire arguments and authorization policy. The receiver withdraws
-its demand and releases its handle. If the connection disappears, the
-caller gets a Kabel transport error and the receiver cancels on its own
-deadline. Use an application idempotency key if a mutation may be retried.
-
-The registered function symbol keeps the
-`namespace/spin-remote-function-name-index` spelling. The library returns
-errors through Kabel, so applications can still wrap
-`is.simm.distributed-scope/remote-fn-registry` to sanitize server errors and
-interpret the wire error via `ex-data` on the caller.
+The [module README](../README.md#api) describes authenticated RPC, the
+session lifecycle, result types and Simmis call sites.
 
 ## Signal sync
 
