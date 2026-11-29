@@ -38,7 +38,9 @@
                   (ks/subscribe-store! client durable/store-topic (:kv-store store)
                                        (assoc durable/nodes-only-opts :on-complete #(a/put! nodes-ready true)))
                   (let [[ready?] (a/alts! [nodes-ready deadline])] (assert ready?))
+                  ;; The empty local replica is only the destination for the join.
                   (ss/subscribe-signal! client durable/value-topic :atom signal
+                                        :state-fn (constantly nil)
                                         :merge-fn #(yc/-join %1 %2 {:sync? false})
                                         :on-update #(a/put! updated %))
                   (let [[value] (a/alts! [updated deadline])]
