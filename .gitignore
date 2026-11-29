@@ -1,0 +1,6 @@
+/.cpcache/
+/.shadow-cljs/
+/.internal/
+/node_modules
+/target/
+/out/

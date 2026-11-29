@@ -1,291 +1,188 @@
 (ns org.replikativ.spindel.distributed.integration-test
-  "Integration tests for spindel distributed functions over kabel peers.
-
-  These tests verify end-to-end distributed function invocation:
-  1. Start a kabel server peer
-  2. Connect a kabel client peer
-  3. Define distributed functions using defn-spin-remote
-  4. Invoke functions across peers using spindel spins"
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
-            [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote spin-remote]]
-            [org.replikativ.spindel.distributed.core :as dist]
+  (:require [clojure.core.async :as a]
+            [clojure.test :refer [deftest is testing]]
             [is.simm.distributed-scope :as ds]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.executor :as scheduler]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [kabel.peer :as peer]
             [kabel.http-kit :as http-kit]
-            [kabel.middleware.fressian :refer [fressian]]
-            [yggdrasil.wire :as wire]
-            [hasch.core :refer [uuid]]
-            [superv.async :refer [S <??]]
-            [clojure.core.async :as a])
+            [kabel.peer :as peer]
+            [kabel.remote :as remote]
+            [org.replikativ.spindel.distributed.core :as dist]
+            [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote]]
+            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.v2.rows :as rw]
+            [superv.async :refer [S]])
   (:import (java.net ServerSocket)))
 
-;; =============================================================================
-;; Test Infrastructure
-;; =============================================================================
+(defn await-port
+  ([ch] (await-port ch 10000))
+  ([ch ms]
+   (let [[v port] (a/alts!! [ch (a/timeout ms)] :priority true)]
+     (cond
+       (not= port ch) (throw (ex-info "Test channel timed out" {:timeout-ms ms}))
+       (instance? Throwable v) (throw v)
+       :else v))))
 
-;; fressian serializer (replaces bare transit) — RPC payloads are plain data, so no CRDT
-;; system record crosses and `resolve-storage` is never called (nil-safe).
-(defn- wire-mw [peer-config]
-  (fressian (atom (wire/read-handlers {:resolve-storage (constantly nil)}))
-            (atom (wire/write-handlers))
-            peer-config))
+(defn free-port []
+  (with-open [s (ServerSocket. 0)] (.getLocalPort s)))
 
-(defn- free-port
-  "Find an available port for the test server."
-  []
-  (with-open [^ServerSocket ss (ServerSocket. 0)]
-    (.getLocalPort ss)))
+(defn- authenticated-remote-middleware [[supervisor peer [in out]]]
+  (let [authenticated (a/chan 128 (map #(assoc % :kabel/principal {:sub :test-caller})))]
+    (a/pipe in authenticated)
+    (ds/remote-middleware [supervisor peer [authenticated out]])))
 
-(def ^:dynamic *test-runtime* nil)
+(defn-spin-remote compute [scope x y]
+  (spin-remote scope [x y] (+ x y)))
 
-(defn with-runtime [f]
-  (let [executor (scheduler/default-executor)
-        rt (ctx/create-execution-context :executor executor)]
-    ;; Register context for remote spin lookup
-    (dist/register-context! :default rt)
+(defn-spin-remote echo [scope value]
+  (spin-remote scope [value] value))
+
+(defn-spin-remote fail-remotely [scope]
+  (spin-remote scope [] (throw (ex-info "server failure" {:type ::server-failure}))))
+
+(defn-spin-remote read-world [scope]
+  (spin-remote scope [] (v2/get-in-world (v2/current-world) [:name])))
+
+(defn-spin-remote read-principal [scope]
+  (spin-remote scope [] (ds/current-principal)))
+
+(defonce ^:private runs (atom {}))
+
+(defn- stalled-op [id]
+  (fn [resolve _]
+    (let [{:keys [started cancelled]} (get @runs id)]
+      (v2/on-cancel! #(do (deliver cancelled true) (resolve nil)))
+      (deliver started true))))
+
+(defn-spin-remote stall [scope id]
+  (spin-remote scope [id] (v2/await-op (stalled-op id))))
+
+(defn- stalled []
+  (let [id (random-uuid)
+        state {:id id :started (promise) :cancelled (promise)}]
+    (swap! runs assoc id state)
+    state))
+
+(defn- result [h]
+  (try (v2/value h 10000 ::test-timeout)
+       (catch Throwable e e)
+       (finally (v2/release! h))))
+
+(defn- observed [h]
+  (let [p (promise)]
+    (v2/value-async h #(deliver p [%1 %2]))
+    p))
+
+;; Same W-REG census used in Spindel's v2 census-test. Count handles explicitly.
+(defn- rows [w]
+  (let [rows (vals (aget ^objects w rw/W-REG))
+        row-type #(aget ^objects % rw/TYPE)
+        debtors (filter #(#{rw/T-COMP rw/T-SOURCE rw/T-TASK} (row-type %)) rows)]
+    [(frequencies (map row-type rows))
+     (reduce + 0 (map #(aget ^objects % rw/HANDLES) debtors))]))
+
+(defn- observed-world []
+  (let [census (atom nil)
+        w (v2/world {:verify? true :hook (fn [w _] (reset! census (rows w)))})]
+    [w census (v2/call-in! w #(rows w))]))
+
+(defn- await-state [state expected]
+  (let [done (promise)
+        k (random-uuid)
+        check #(when (= expected %) (deliver done true))]
+    (add-watch state k (fn [_ _ _ value] (check value)))
+    (try (check @state)
+         (deref done 10000 ::test-timeout)
+         (finally (remove-watch state k)))))
+
+(deftest real-websocket-rpc-lifetime
+  (let [[server-world server-census server-base] (observed-world)
+        [client-world client-census client-base] (observed-world)
+        sid (random-uuid)
+        cid (random-uuid)
+        url (str "ws://127.0.0.1:" (free-port))
+        server (peer/server-peer S (http-kit/create-http-kit-handler! S url sid)
+                                 sid authenticated-remote-middleware)
+        client (peer/client-peer S cid ds/remote-middleware)
+        service (remote/serve server {:authorize-fn
+                                      (fn [principal f _]
+                                        (and (= :test-caller (:sub principal))
+                                             (= (namespace f)
+                                                "org.replikativ.spindel.distributed.integration-test")))})]
     (try
-      (binding [*test-runtime* rt
-                ec/*execution-context* rt]
-        (f))
+      (dist/register-world! :default server-world)
+      (dist/register-world! :named server-world)
+      (v2/assoc-in-world! server-world [:name] :server)
+      (dist/set-system-peer! client)
+      (await-port (peer/start server))
+      (is (= sid (await-port (remote/connect S client url))))
+      (binding [v2/*world* client-world]
+        (testing "world routing and ordinary and exceptional outcomes"
+          (is (= 7 (result (compute sid 3 4))))
+          (doseq [value [nil false :org.replikativ.spindel.distributed.core/nil-value]]
+            (is (= value (result (echo sid value)))))
+          (is (= :server (result (read-world [sid :named]))))
+          (is (= {:sub :test-caller} (result (read-principal sid))))
+          (is (= :org.replikativ.spindel.distributed.core/unknown-world
+                 (:type (ex-data (result (read-world [sid :missing]))))))
+          (is (= ::server-failure (:type (ex-data (result (fail-remotely sid))))))
+          (is (= :kabel.remote/not-connected
+                 (:type (ex-data (result (compute (random-uuid) 1 2)))))))
+        (testing "parallel invocations settle once and release their graph rows"
+          (let [handles (mapv #(compute sid % 9) (range 80))]
+            (try
+              (let [outcomes (mapv observed handles)]
+                (is (= (mapv #(vector (+ % 9) false) (range 80))
+                       (mapv #(deref % 10000 ::test-timeout) outcomes))))
+              (finally (run! v2/release! handles)))))
+        (testing "caller task cancellation withdraws remote demand"
+          (let [{:keys [id started cancelled]} (stalled)
+                call (stall sid id)
+                h (v2/task (v2/await call))]
+            (try
+              (is (= true (deref started 10000 ::test-timeout)))
+              (v2/cancel-task! h)
+              (is (= true (v2/await-joined h 10000 ::test-timeout)))
+              (is (v2/cancelled? (try (v2/value h 3000 ::test-timeout) (catch Throwable e e))))
+              (is (= true (deref cancelled 10000 ::test-timeout)))
+              (finally
+                (v2/release! h)
+                (v2/release! call)))))
+        (testing "an unanswered call has a deadline on both sides"
+          (let [{:keys [id started cancelled]} (stalled)
+                h (binding [dist/*timeout-ms* 1000] (stall sid id))]
+            (is (contains? #{:org.replikativ.spindel.distributed.core/timeout :kabel.remote/timeout}
+                           (:type (ex-data (result h)))))
+            (is (= true (deref started 10000 ::test-timeout)))
+            (is (= true (deref cancelled 10000 ::test-timeout)))))
+        (testing "transport disconnect rejects in-flight calls and allows a new connection"
+          (let [{:keys [id started cancelled]} (stalled)
+                h (binding [dist/*timeout-ms* 2000] (stall sid id))
+                p (observed h)]
+            (try
+              (is (= true (deref started 10000 ::test-timeout)))
+              (peer/disconnect! client)
+              (let [[e failed?] (deref p 10000 [nil false])]
+                (is failed?)
+                (is (= :kabel.remote/disconnected (:type (ex-data e)))))
+              (is (= true (deref cancelled 10000 ::test-timeout)))
+              (is (= sid (await-port (remote/connect S client url))))
+              (is (= 3 (result (compute sid 1 2))))
+              (peer/disconnect! client)
+              (finally (v2/release! h))))))
+      (is (= true (await-state server-census server-base)))
+      (is (= true (await-state client-census client-base)))
+      (is (= true (await-state (var-get #'dist/calls) {})))
+      (is (empty? (get-in @client [::remote/state :pending])))
       (finally
-        (dist/unregister-context! :default)
-        (ctx/stop-context! rt)))))
-
-(use-fixtures :each with-runtime)
-
-;; =============================================================================
-;; Peer Setup Helpers
-;; =============================================================================
-
-(defn start-server!
-  "Start a kabel server peer on the given URL."
-  [url server-id]
-  (let [handler (http-kit/create-http-kit-handler! S url server-id)
-        server (peer/server-peer S handler server-id ds/remote-middleware wire-mw)]
-    (ds/invoke-on-peer server)
-    (<?? S (peer/start server))
-    {:server server :handler handler}))
-
-(defn stop-server!
-  "Stop a kabel server peer."
-  [{:keys [server]}]
-  (when server
-    (<?? S (peer/stop server))))
-
-(defn start-client!
-  "Start a kabel client peer and connect to the given URL."
-  [url client-id]
-  (let [client (peer/client-peer S client-id ds/remote-middleware wire-mw)]
-    (ds/invoke-on-peer client)
-    (<?? S (peer/connect S client url))
-    client))
-
-;; =============================================================================
-;; Distributed Functions for Testing
-;; =============================================================================
-
-;; Simple computation on remote peer
-(defn-spin-remote compute-on-server [server-id x y]
-  (spin-remote server-id [x y]
-               (+ x y)))
-
-;; NOTE: Chained/nested spin-remote calls are not yet supported.
-;; The remote body runs in a core.async go block, so spindel's await
-;; cannot be used there. For nested remote calls, use separate functions
-;; and compose at the caller level.
-
-;; Simple multi-step: caller coordinates multiple remote calls
-(defn-spin-remote increment-remote [server-id x]
-  (spin-remote server-id [x]
-               (inc x)))
-
-(defn-spin-remote double-remote [server-id x]
-  (spin-remote server-id [x]
-               (* x 2)))
-
-;; Remote function that returns nil
-(defn-spin-remote return-nil [server-id]
-  (spin-remote server-id []
-               nil))
-
-;; Remote function that conditionally returns nil
-(defn-spin-remote conditional-nil [server-id return-value?]
-  (spin-remote server-id [return-value?]
-               (when return-value? 42)))
-
-;; Remote function that throws an error
-(defn-spin-remote throw-error [server-id msg]
-  (spin-remote server-id [msg]
-               (throw (ex-info msg {:type :test-error}))))
-
-;; =============================================================================
-;; Integration Tests
-;; =============================================================================
-
-(deftest ^:integration test-simple-remote-computation
-  (testing "Simple remote computation across peers"
-    (let [port (free-port)
-          url (str "ws://localhost:" port)
-          server-id (uuid :server)
-          client-id (uuid :client)
-          started (start-server! url server-id)
-          _client (start-client! url client-id)]
-      (try
-        (let [result (deref (spin (await (compute-on-server server-id 10 32))) 10000 ::timeout)]
-          (is (not= ::timeout result) "Remote computation timed out")
-          (is (= 42 result)))
-        (finally
-          (stop-server! started))))))
-
-(deftest ^:integration test-nil-handling
-  (testing "Remote function returning nil"
-    (let [port (free-port)
-          url (str "ws://localhost:" port)
-          server-id (uuid :server)
-          client-id (uuid :client)
-          started (start-server! url server-id)
-          _client (start-client! url client-id)]
-      (try
-        (testing "explicit nil return"
-          (let [result (deref (spin (await (return-nil server-id))) 10000 ::timeout)]
-            (is (not= ::timeout result) "Remote nil return timed out")
-            (is (nil? result))))
-
-        (testing "conditional nil - when true"
-          (let [result (deref (spin (await (conditional-nil server-id true))) 10000 ::timeout)]
-            (is (not= ::timeout result) "Remote conditional-nil timed out")
-            (is (= 42 result))))
-
-        (testing "conditional nil - when false"
-          (let [result (deref (spin (await (conditional-nil server-id false))) 10000 ::timeout)]
-            (is (not= ::timeout result) "Remote conditional-nil timed out")
-            (is (nil? result))))
-        (finally
-          (stop-server! started))))))
-
-(deftest ^:integration test-error-propagation
-  (testing "Errors from remote functions propagate correctly"
-    (let [port (free-port)
-          url (str "ws://localhost:" port)
-          server-id (uuid :server)
-          client-id (uuid :client)
-          started (start-server! url server-id)
-          _client (start-client! url client-id)]
-      (try
-        ;; Wait for the peer handshake to complete by doing a warmup
-        ;; round-trip. A fixed Thread/sleep was a real race here: if the
-        ;; kabel middleware-registration hadn't reached steady state, the
-        ;; remote call message dropped silently and the test below saw
-        ;; `::timeout`. Performing one successful call confirms the path
-        ;; is live; subsequent calls inherit that liveness.
-        (let [warmup (deref (spin (await (compute-on-server server-id 1 1)))
-                            10000 ::timeout)]
-          (when (= ::timeout warmup)
-            (throw (ex-info "peer handshake did not complete within 10s"
-                            {:server-id server-id :url url}))))
-        ;; distributed-scope 0.1.2 propagates the original ex-info message
-        ;; directly without a "Remote invocation error" wrapper. The remote
-        ;; ex-info raised by throw-error has :message "boom" + :data
-        ;; {:type :test-error}, and that's what the client deref re-raises.
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"boom"
-                              (deref (spin (await (throw-error server-id "boom"))) 10000 ::timeout)))
-        (finally
-          (stop-server! started))))))
-
-(deftest ^:integration test-multi-step-remote-calls
-  (testing "Multi-step remote calls coordinated by caller"
-    (let [port (free-port)
-          url (str "ws://localhost:" port)
-          server-id (uuid :server)
-          client-id (uuid :client)
-          started (start-server! url server-id)
-          _client (start-client! url client-id)]
-      (try
-        ;; Caller coordinates: initial=10 -> inc -> 11 -> *2 -> 22
-        (let [result (deref (spin
-                             (let [incremented (await (increment-remote server-id 10))
-                                   doubled (await (double-remote server-id incremented))]
-                               doubled))
-                            10000 ::timeout)]
-          (is (not= ::timeout result) "Multi-step remote calls timed out")
-          (is (= 22 result)))
-        (finally
-          (stop-server! started))))))
-
-;; =============================================================================
-;; Context Addressing Tests
-;; =============================================================================
-
-;; Define a function that uses context-id addressing
-(defn-spin-remote read-from-context [server-id context-id key]
-  (spin-remote [server-id context-id] [key]
-    ;; Read a value from the execution context's bindings
-               (get-in ec/*execution-context* [:bindings key])))
-
-(deftest ^:integration test-context-addressing
-  (testing "Remote execution with explicit context-id"
-    (let [port (free-port)
-          url (str "ws://localhost:" port)
-          server-id (uuid :server)
-          client-id (uuid :client)
-
-          ;; Create two contexts with different bindings
-          executor (scheduler/default-executor)
-          ctx-a (ctx/create-execution-context
-                 :executor executor
-                 :bindings {:test-value 100})
-          ctx-b (ctx/create-execution-context
-                 :executor executor
-                 :bindings {:test-value 200})
-
-          ;; Register contexts
-          _ (dist/register-context! :ctx-a ctx-a)
-          _ (dist/register-context! :ctx-b ctx-b)
-
-          started (start-server! url server-id)
-          _client (start-client! url client-id)]
-      (try
-        ;; Read from context A
-        (let [result-a (deref (spin (await (read-from-context server-id :ctx-a :test-value))) 10000 ::timeout)]
-          (is (not= ::timeout result-a) "Context A read timed out")
-          (is (= 100 result-a) "Should read from context A's bindings"))
-
-        ;; Read from context B
-        (let [result-b (deref (spin (await (read-from-context server-id :ctx-b :test-value))) 10000 ::timeout)]
-          (is (not= ::timeout result-b) "Context B read timed out")
-          (is (= 200 result-b) "Should read from context B's bindings"))
-        (finally
-          ;; Cleanup
-          (dist/unregister-context! :ctx-a)
-          (dist/unregister-context! :ctx-b)
-          (stop-server! started))))))
-
-(deftest ^:integration test-default-context
-  (testing "Remote execution without context-id uses :default"
-    (let [port (free-port)
-          url (str "ws://localhost:" port)
-          server-id (uuid :server)
-          client-id (uuid :client)
-
-          ;; Create and register default context
-          executor (scheduler/default-executor)
-          default-ctx (ctx/create-execution-context
-                       :executor executor
-                       :bindings {:test-value 42})
-          _ (dist/register-context! :default default-ctx)
-
-          started (start-server! url server-id)
-          _client (start-client! url client-id)]
-      (try
-        ;; read-from-context with explicit context-id
-        (let [result (deref (spin (await (read-from-context server-id :default :test-value))) 10000 ::timeout)]
-          (is (not= ::timeout result) "Default context read timed out")
-          (is (= 42 result) "Should read from default context"))
-        (finally
-          (dist/unregister-context! :default)
-          (stop-server! started))))))
+        (peer/disconnect! client)
+        (peer/unregister-peer! cid)
+        ((:stop! service))
+        (await-port (peer/stop server))
+        (dist/set-system-peer! nil)
+        (dist/unregister-world! :default)
+        (dist/unregister-world! :named)
+        (reset! runs {})
+        (doseq [w [server-world client-world]]
+          (let [remaining (v2/release-world! w)]
+            (is (= true (v2/await-complete w 10000 ::test-timeout)))
+            (is (zero? (remaining)))))))
+    (is (empty? (dist/list-worlds)))))

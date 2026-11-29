@@ -1,41 +1,58 @@
 (ns org.replikativ.spindel.distributed.cross-runtime-client
-  "cljs(node) side of the cross-runtime bidirectional sync proof: a kabel node client
-   (kabel.client.cljs over the `websocket` npm package) connects to the JVM server,
-   receives :jvm via the convergent handshake (proving server->client), contributes
-   :cljs (which the server applies — proving client->server), and exits 0 iff its own
-   G-Set converged to #{:jvm :cljs}. The convergent apply runs `:sync? false` (async
-   over konserve's core.async memory store) — the genuine cljs async path."
-  (:require [kabel.peer :as peer]
-            [kabel.pubsub :as pubsub]
+  (:require [cljs.core.async :as a :include-macros true]
+            [kabel.peer :as peer]
+            [kabel.remote :as remote]
+            [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
-            [yggdrasil.convergent.gset :as g]
-            [superv.async :refer [S] :refer-macros [<?]]
-            ;; clojure.core.async (NOT cljs.core.async) — the superv.async `<?` macro
-            ;; expands to clojure.core.async/alts!, so this module must require that ns.
-            [clojure.core.async :refer [<! timeout go] :include-macros true]))
+            [org.replikativ.spindel.distributed.signal-sync :as ss]
+            [org.replikativ.spindel.v2.core :as v2 :include-macros true]
+            [superv.async :refer [S]]))
 
-(defn- exit! [code msg]
-  (println msg)
-  (js/process.exit code))
+(defn- outcome [h]
+  (let [out (a/promise-chan)]
+    (v2/value-async h (fn [v err?]
+                        (v2/release! h)
+                        (a/put! out [v err?])))
+    out))
 
-(defn -main [& _]
-  (go
-    (try
-      (let [client (peer/client-peer S c/client-id
-                                     (pubsub/make-pubsub-peer-middleware {}) (c/wire-middleware))]
-        (<? S (peer/connect S client c/url))
-        (<! (timeout 800))
-        (let [sig (atom (c/mem-gset "client"))]
-          (c/sync-gset! client sig false)
-          (<! (timeout 800))        ; convergent handshake delivers the server's :jvm
-          (c/add! sig :cljs)        ; the cljs peer contributes :cljs
-          (<! (timeout 1500))       ; let both deltas cross the wire
-          (let [els (c/els sig)]
-            (println "CLIENT-ELEMENTS" (pr-str els))
-            (if (= #{:jvm :cljs} els)
-              (exit! 0 "CLIENT-OK converged-to-jvm+cljs")
-              (exit! 1 (str "CLIENT-FAIL " (pr-str els)))))))
-      (catch :default e
-        (println "CLIENT-ERROR" (str e))
-        (println "STACK" (.-stack e))
-        (js/process.exit 3)))))
+(defn -main [url mode]
+  (let [client (peer/client-peer S c/client-id c/mw)
+        w (v2/world)
+        signal (binding [v2/*world* w] (v2/signal #{}))
+        ready (a/promise-chan)
+        values (c/when-value signal #(contains? % :jvm))
+        confirmed (c/when-value signal #(contains? % :server-confirmed))
+        deadline (a/timeout 20000)
+        fork? (= mode "fork")]
+    (a/go
+      (let [result
+            (try
+              (let [[id] (a/alts! [(remote/connect S client url) deadline])]
+                (assert (= c/server-id id))
+                (dist/set-system-peer! client)
+                (let [scope (if fork? [id :fork] id)
+                      [reply] (a/alts! [(outcome (binding [v2/*world* w] (c/calculate scope 41))) deadline])
+                      [[error failed?]] (a/alts! [(outcome (binding [v2/*world* w] (c/calculate scope -1))) deadline])]
+                  (assert (= [[42 (if fork? :fork :root)] false] reply))
+                  (assert (and failed? (= ::c/negative (:type (ex-data error))))))
+                (c/sync-values! client signal false #(a/put! ready %))
+                (let [[topic] (a/alts! [ready deadline])
+                      [value] (a/alts! [(:port values) deadline])]
+                  (assert (= c/topic topic))
+                  (assert (= #{:jvm} value)))
+                (swap! signal conj :cljs)
+                (let [[value] (a/alts! [(:port confirmed) deadline])]
+                  (assert (= #{:jvm :cljs :server-confirmed} value)))
+                (let [[_ port] (a/alts! [(ss/unsync-signal! client c/topic signal) deadline])]
+                  (assert (not= deadline port)))
+                :ok)
+              (catch :default e (js/console.error e) :failed)
+              (finally
+                ((:stop values))
+                ((:stop confirmed))
+                (peer/disconnect! client)
+                (dist/set-system-peer! nil)
+                (v2/release! signal)
+                (v2/release-world! w)))]
+        (println (if (= result :ok) "CLIENT-OK" "CLIENT-FAILED"))
+        (js/process.exit (if (= result :ok) 0 1))))))

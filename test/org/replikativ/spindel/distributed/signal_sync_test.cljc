@@ -1,81 +1,61 @@
 (ns org.replikativ.spindel.distributed.signal-sync-test
-  "merge-fn on SignalSyncStrategy: a convergent ygg-signal JOINS an incoming
-   remote value with the local one (so concurrent local + remote updates
-   converge) instead of clobbering it under blind LWW. nil merge-fn = the
-   LWW-reset default."
-  (:require #?(:clj  [clojure.test :refer [deftest is testing]]
-               :cljs [cljs.test :refer-macros [deftest is testing]])
-            [clojure.set :as set]
+  (:require #?(:clj [clojure.core.async :as a]
+               :cljs [cljs.core.async :as a :include-macros true])
             [kabel.pubsub.protocol :as proto]
-            [org.replikativ.spindel.core :as s]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.distributed.signal-sync :as ss]))
+            [org.replikativ.spindel.distributed.signal-sync :as ss]
+            [org.replikativ.spindel.v2.core :as v2]
+            #?(:clj [clojure.test :refer [deftest is]]
+               :cljs [cljs.test :refer-macros [async deftest is]])))
 
-(deftest merge-fn-joins-instead-of-resetting
-  (testing "with merge-fn, an incoming remote value is JOINED with the local one"
-    (let [a     (atom #{:x})
-          strat (ss/->SignalSyncStrategy a nil set/union nil true nil)]
-      (proto/-apply-publish strat {:value #{:y}})
-      (is (= #{:x :y} @a) "convergent publish: local :x survives the remote :y")
-      (proto/-apply-handshake-item strat {:value #{:z}})
-      (is (= #{:x :y :z} @a) "convergent handshake adopt also joins"))))
+(defn- read-signal [signal]
+  (let [out (a/promise-chan)]
+    (v2/value-async signal #(a/put! out [%1 %2]))
+    out))
 
-(deftest no-merge-fn-is-lww-reset
-  (testing "without merge-fn, an incoming value overwrites local (LWW — default)"
-    (let [a     (atom #{:x})
-          strat (ss/->SignalSyncStrategy a nil nil nil nil nil)]
-      (proto/-apply-publish strat {:value #{:y}})
-      (is (= #{:y} @a) "LWW: remote replaces local"))))
-
-(deftest op-only-convergent-ignores-value-never-clobbers
-  (testing "an OP-only convergent subscriber (apply-delta-fn set, merge-fn NIL) must NOT
-            LWW-reset on an incoming {:value} (e.g. a connect-handshake snapshot) — that
-            would clobber concurrent local state. The value is ignored; convergence rides
-            the δ path. (Regression for the handshake-{:value} LWW footgun.)"
-    (let [a       (atom #{:x})
-          apply-δ (fn [cur d] (set/union (or cur #{}) d))
-          strat   (ss/->SignalSyncStrategy a nil nil apply-δ true nil)]
-      ;; pre-fix: a raw {:value} (no :delta) fell through to LWW reset → clobbered :x
-      (proto/-apply-handshake-item strat {:value #{:y}})
-      (is (= #{:x} @a) "value IGNORED — local :x survives (footgun closed)")
-      (proto/-apply-publish strat {:value #{:w}})
-      (is (= #{:x} @a) "a live {:value} is ignored too — only the δ path mutates")
-      (proto/-apply-publish strat {:delta #{:z}})
-      (is (= #{:x :z} @a) "the δ/OP path still applies normally"))))
-
-(deftest async-merge-joins-after-suspension
-  (testing "with merge-fn + :sync? false (a CPS-returning join, as a durable :sync? false
-            ygg-signal yields), the incoming value is committed only once the join
-            resolves — proving the convergent join can SUSPEND on IO before commit"
-    (let [a          (atom #{:x})
-          ;; A deferred CPS join: captures `resolve` so the test can fire it
-          ;; later, modelling a konserve-backed `c/-join` that suspends on IO.
-          fire       (atom nil)
-          await-join (fn [cur incoming]
-                       (fn [resolve _reject]
-                         (reset! fire #(resolve (set/union (or cur #{}) incoming)))))
-          ;; ONE merge-fn, :sync? false (the default — async) → signal-sync awaits
-          ;; the CPS before commit
-          strat      (ss/->SignalSyncStrategy a nil await-join nil false nil)]
-      (proto/-apply-publish strat {:value #{:y}})
-      (is (= #{:x} @a) "not yet joined — the async join is suspended awaiting IO")
-      (@fire)
-      (is (= #{:x :y} @a) "joined after the async resolve fires (local :x survives)"))))
-
-(deftest signalref-convergent-receive-commits
-  (testing "apply-incoming! on a SignalRef (sync? true, deltaable value) commits via
-            cas-read/cas! — was a HANG (cas! compared @ unwrapped vs the raw node value)
-            or a THROW (swap-vals! needs IAtom2; SignalRef is IAtom). Plain-atom callers
-            were unaffected, which is why it stayed latent."
-    (let [c (ctx/create-execution-context)]
+(defn- check-sync [check-done]
+  (let [w (v2/world)
+        signal (binding [v2/*world* w] (v2/signal #{:initial}))]
+    (a/go
       (try
-        (binding [ec/*execution-context* c]
-          (let [sg    (s/signal #{:x})
-                _     @sg                                   ; force node init
-                strat (ss/->SignalSyncStrategy sg nil set/union nil true nil)]
-            (proto/-apply-publish strat {:value #{:y}})
-            (is (= #{:x :y} @sg) "SignalRef convergent receive joins; local :x survives")
-            (proto/-apply-handshake-item strat {:value #{:z}})
-            (is (= #{:x :y :z} @sg) "handshake adopt joins too")))
-        (finally (ctx/stop-context! c))))))
+        (let [seen (atom [])
+              calls (atom 0)
+              integration-started (a/promise-chan)
+              resume (a/promise-chan)
+              apply-delta (fn [old delta]
+                            (let [first? (= 1 (swap! calls inc))]
+                              (fn [resolve _]
+                                (if first?
+                                  (do (a/put! integration-started true)
+                                      (a/take! resume (fn [_] (resolve (into old delta)))))
+                                  (resolve (into old delta))))))
+              strategy (ss/->SignalSyncStrategy signal #(swap! seen conj %)
+                                                nil apply-delta false identity)
+              [snapshot] (a/alts! [(proto/-init-client-state strategy) (a/timeout 3000)])
+              applied (proto/-apply-publish strategy {:delta #{:remote}})
+              [started?] (a/alts! [integration-started (a/timeout 3000)])]
+          (is (= #{:initial} (:delta snapshot)))
+          (is (= true started?))
+          (swap! signal conj :local)
+          (a/put! resume true)
+          (let [[result] (a/alts! [applied (a/timeout 3000)])
+                [[value error?]] (a/alts! [(read-signal signal) (a/timeout 3000)])]
+            (is (= {:ok true :changed? true} result))
+            (is (false? error?))
+            (is (= #{:initial :local :remote} value))
+            (is (= [value] @seen))
+            (is (= 2 @calls)))
+          (let [lww (ss/->SignalSyncStrategy signal nil nil nil true nil)
+                [result] (a/alts! [(proto/-apply-handshake-item lww {:value false}) (a/timeout 3000)])
+                [packet] (a/alts! [(read-signal signal) (a/timeout 3000)])]
+            (is (= {:ok true :changed? true} result))
+            (is (= [false false] packet))))
+        (finally
+          (v2/release! signal)
+          (v2/release-world! w)
+          (check-done))))))
+
+(deftest v2-signal-handshake-and-async-merge
+  #?(:clj (let [done (promise)]
+            (check-sync #(deliver done true))
+            (is (= true (deref done 15000 ::timeout))))
+     :cljs (async done (check-sync done))))

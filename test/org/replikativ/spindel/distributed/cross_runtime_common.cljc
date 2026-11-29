@@ -1,57 +1,35 @@
 (ns org.replikativ.spindel.distributed.cross-runtime-common
-  "Shared wiring for the cross-RUNTIME bidirectional sync proof: a JVM kabel server
-   and a cljs(node) kabel client converge a durable G-Set over one real websocket.
-   The convergent ops run `:sync? true` on the JVM (blocking) and `:sync? false` on
-   cljs (async over konserve's core.async memory store) — so the node client exercises
-   the genuine async convergent path, not a JVM-sync shortcut."
-  (:require [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.ygg-signal :as ys]
-            [kabel.middleware.fressian :refer [fressian]]
-            [yggdrasil.wire :as wire]
-            [yggdrasil.convergent.gset :as g]))
+  (:require #?(:clj [clojure.core.async :as a]
+               :cljs [cljs.core.async :as a :include-macros true])
+            [is.simm.distributed-scope :as ds]
+            [kabel.pubsub :as pubsub]
+            [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote] :include-macros true]
+            [org.replikativ.spindel.distributed.signal-sync :as ss]
+            [org.replikativ.spindel.v2.core :as v2 :include-macros true]))
 
-(def port 47399)
-(def url (str "ws://localhost:" port))
 (def server-id #uuid "cccccccc-0000-0000-0000-000000000001")
 (def client-id #uuid "cccccccc-0000-0000-0000-000000000002")
-(def topic :cross-runtime/gset)
+(def topic :cross-runtime/values)
 
-(defn wire-middleware
-  "fressian serializer with the yggdrasil.wire CRDT handlers (replaces bare transit). These
-   flows ship PLAIN DATA (state-fn `g/elements` + δ sets), so no system record crosses and
-   `resolve-storage` is never called — a nil resolver is safe."
-  ([] (wire-middleware nil))
-  ([storage]
-   (fn [peer-config]
-     (fressian (atom (wire/read-handlers {:resolve-storage (constantly storage)}))
-               (atom (wire/write-handlers))
-               peer-config))))
+(def mw (comp (pubsub/make-pubsub-peer-middleware {}) ds/remote-middleware))
 
-(defn mem-gset [id]
-  ;; IN-MEMORY store, :sync? true on BOTH platforms — memory ops are synchronous even
-  ;; on cljs (no IO), so g/conj / g/elements stay sync. The cross-runtime async surface
-  ;; that matters here is the kabel TRANSPORT (superv.async), not the CRDT storage.
-  (g/gset id {:store-config {:backend :memory :id (random-uuid)}} {:sync? true}))
+(defn sync-values! [peer signal owner? on-ready]
+  (ss/sync-signal! peer topic signal
+                   :owner? owner? :on-handshake-complete on-ready
+                   :merge-fn into :sync? true))
 
-(defn sync-gset!
-  "Bidirectional convergent sync of a G-Set signal `sig` over the shared topic.
-   `owner?` = the kabel pubsub hub (the JVM server)."
-  [peer sig owner?]
-  (ss/sync-signal! peer topic sig
-                   :owner?         owner?
-                   :delta-fn       ys/ygg-delta-fn
-                   :clear-delta-fn ys/ygg-clear-delta-fn
-                   ;; force the sync apply variant (cljs convergent ops default async)
-                   :apply-delta-fn (ys/ygg-apply-delta-fn true)
-                   :state-fn       (fn [v] (g/elements v {:sync? true}))
-                   :sync?          true))
+(defn when-value [signal pred]
+  (let [port (a/promise-chan)
+        k (random-uuid)
+        check (fn [v] (when (pred v) (a/put! port v)))]
+    (add-watch signal k (fn [_ _ _ new] (check new)))
+    (v2/value-async signal (fn [v err?] (when-not err? (check v))))
+    {:port port :stop #(remove-watch signal k)}))
 
-(defn add!
-  "Add element x to the G-Set signal (sync conj — cljs gset ops default async)."
-  [sig x]
-  (swap! sig (fn [s] (g/conj s x {:sync? true}))))
+(defn-spin-remote calculate [scope n]
+  (spin-remote scope [n]
+    (if (neg? n)
+      (throw (ex-info "negative value" {:type ::negative}))
+      [(inc n) (v2/get-in-world (v2/current-world) [:kind])])))
 
-(defn els
-  "Read the G-Set signal's elements synchronously."
-  [sig]
-  (g/elements @sig {:sync? true}))
+(defn url [port] (str "ws://127.0.0.1:" port))

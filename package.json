@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "dependencies": {
+    "buffer": "4.9.2",
+    "websocket": "^1.0.34"
+  }
+}

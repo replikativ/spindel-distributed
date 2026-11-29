@@ -1,0 +1,20 @@
+version: 2.1
+orbs:
+  tools: replikativ/clj-tools@0
+jobs:
+  test:
+    executor: tools/clojurecli
+    steps:
+      - checkout
+      - run: npm ci --no-audit --no-fund
+      - run: clojure -J-Xmx1g -X:test
+      - run: clojure -J-Xmx1g -M:cljs -m shadow.cljs.devtools.cli release ci
+      - run: node out/ci-tests.js
+      - run: test/scripts/cross-runtime.sh
+      - run: test/scripts/cross-runtime-fork.sh
+      - run: test/scripts/cross-runtime-durable.sh
+      - run: clojure -J-Xmx1g -T:build jar
+workflows:
+  verify:
+    jobs:
+      - test

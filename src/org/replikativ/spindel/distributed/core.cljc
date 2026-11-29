@@ -1,286 +1,213 @@
 (ns org.replikativ.spindel.distributed.core
-  "Bridge layer between spindel spins and core.async channels.
+  "Spindel v2 RPC over the distributed-scope function registry and Kabel."
+  (:require #?(:clj [clojure.core.async :as a]
+               :cljs [cljs.core.async :as a :include-macros true])
+            [is.simm.distributed-scope :as ds]
+            [kabel.remote :as remote]
+            [org.replikativ.spindel.v2.core :as v2 :include-macros true]))
 
-  This namespace provides interop functions for integrating spindel's
-  reactive spin system with distributed-scope's core.async-based
-  remote invocation mechanism.
+(defonce ^:private worlds (atom {}))
 
-  Key functions:
-  - spin->chan: Convert spindel spin to core.async channel
-  - chan->deferred: Convert core.async channel to spindel Deferred
-  - invoke-remote-spin: Create a spin that executes on a remote peer
+(defn register-world!
+  "Make an application-owned world addressable by id. The application owns its release."
+  [world-id world]
+  (swap! worlds assoc world-id world)
+  world)
 
-  Design:
-  - Uses core.async channels at the network boundary (distributed-scope compatibility)
-  - Uses spindel Deferred internally for suspension/resumption
-  - Each execution context can be addressed by peer-id + fork-id"
-  (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.spin.core :as spin-core]
-            [org.replikativ.spindel.engine.core :as ec]
-            [is.simm.partial-cps.async :as pcps-async]
-            #?(:clj [clojure.core.async :as a :refer [put! take! chan close!]]
-               :cljs [cljs.core.async :as a :refer [chan close! put! take!]])))
+(defn unregister-world!
+  "Remove a world's address. Calls that already acquired the world can finish."
+  [world-id]
+  (swap! worlds dissoc world-id)
+  nil)
 
-;; =============================================================================
-;; Sentinel value for nil (core.async doesn't allow nil on channels)
-;; =============================================================================
+(defn get-world
+  "Look up world-id, defaulting to :default."
+  [world-id]
+  (get @worlds (or world-id :default)))
 
-(def ^:private nil-sentinel ::nil-value)
-
-;; Also handle distributed-scope's nil-sentinel for interop
-(def ^:private ds-nil-sentinel :is.simm.distributed-scope/nil-value)
-
-(defn- wrap-nil
-  "Wrap nil values with sentinel for core.async transport."
-  [v]
-  (if (nil? v) nil-sentinel v))
-
-(defn- unwrap-nil
-  "Unwrap sentinel back to nil.
-
-  Handles both spindel and distributed-scope nil-sentinels for interop."
-  [v]
-  (if (or (= v nil-sentinel) (= v ds-nil-sentinel)) nil v))
-
-;; =============================================================================
-;; Spin -> Channel conversion
-;; =============================================================================
-
-(defn spin->chan
-  "Convert a spindel Spin to a core.async channel.
-
-  The returned channel will receive exactly one value:
-  - The spin's result on success
-  - A Throwable/Error on failure
-
-  The channel closes after delivering the value.
-
-  This is used when sending spin results over the network via
-  distributed-scope's core.async-based messaging.
-
-  Example:
-    (let [t (spin (+ 1 2))
-          ch (spin->chan t)]
-      (go (println (<! ch))))  ; prints 3"
-  [reactive-spin]
-  (let [ch (chan 1)]
-    ;; Execute spin with callbacks that deliver to channel
-    (reactive-spin
-     (fn [result]
-       (put! ch (wrap-nil result))
-       (close! ch))
-     (fn [error]
-       (put! ch error)
-       (close! ch)))
-    ch))
-
-;; =============================================================================
-;; Channel -> Deferred conversion
-;; =============================================================================
-
-(defn chan->spin
-  "Convert a core.async channel to a spindel Spin.
-
-  The Spin will complete when the channel delivers a value:
-  - If the value is a Throwable/Error, the spin fails
-  - Otherwise, the spin succeeds with the value
-
-  This is used when receiving remote invocation results from
-  distributed-scope's core.async-based messaging.
-
-  Example:
-    (spin
-      (let [result (await (chan->spin ch))]
-        (process result)))"
-  [ch]
-  ;; Capture current execution context at creation time
-  ;; This is necessary because the take! callback runs on a different thread
-  (let [captured-rt ec/*execution-context*]
-    ;; Return a Spin that waits for the channel
-    (spin-core/make-spin
-     (fn [resolve reject]
-        ;; Take from channel asynchronously
-       (take! ch
-              (fn [result]
-                (let [result (unwrap-nil result)]
-              ;; CRITICAL: Rebind runtime context and *in-trampoline* when resuming
-                  (binding [pcps-async/*in-trampoline* false
-                            ec/*execution-context* captured-rt]
-                    (if (instance? #?(:clj Throwable :cljs js/Error) result)
-                      (spin-core/resume reject result)
-                      (spin-core/resume resolve result))))))
-        ;; Return incomplete - will complete when channel delivers
-       spin-core/incomplete))))
-
-;; =============================================================================
-;; Execution Context Registry
-;; =============================================================================
-
-(def execution-context-registry
-  "Registry of execution contexts addressable for remote invocation.
-
-  Maps context-id (keyword) → ExecutionContext.
-
-  Each peer can have multiple execution contexts:
-  - :default - The peer's main/default context
-  - :fork-xxx - Forked contexts (for parallel exploration)
-  - :session-xxx - Per-session contexts
-
-  Remote invocations specify [peer-id context-id] to target a specific context.
-  If context-id is nil or :default, uses the :default context."
-  (atom {}))
-
-(defn register-context!
-  "Register an execution context for remote addressing.
-
-  Args:
-    context-id - Keyword identifier (e.g., :default, :my-fork)
-    ctx - ExecutionContext instance
-
-  Example:
-    (register-context! :default (create-execution-context ...))
-    (register-context! :particle-1 (fork-context parent-ctx ...))"
-  [context-id ctx]
-  (swap! execution-context-registry assoc context-id ctx))
-
-(defn unregister-context!
-  "Remove an execution context from the registry.
-
-  Args:
-    context-id - Keyword identifier to remove"
-  [context-id]
-  (swap! execution-context-registry dissoc context-id))
-
-(defn get-context
-  "Look up a registered execution context.
-
-  Args:
-    context-id - Keyword identifier (nil defaults to :default)
-
-  Returns: ExecutionContext or nil if not found"
-  [context-id]
-  (get @execution-context-registry (or context-id :default)))
-
-(defn list-contexts
-  "List all registered context IDs.
-
-  Returns: Sequence of context-id keywords"
+(defn list-worlds
+  "The registered world ids."
   []
-  (keys @execution-context-registry))
+  (keys @worlds))
 
-;; =============================================================================
-;; Remote Spin Registry
-;; =============================================================================
-
-(def remote-spin-registry
-  "Registry of spin factories that can be invoked remotely.
-
-  Maps fully-qualified symbols to functions that:
-  - Accept an arg-map
-  - Return a core.async channel (for distributed-scope compatibility)
-
-  Functions are registered at namespace load time via defn-spin-remote."
-  (atom {}))
-
-(defn register-remote-spin!
-  "Register a spin factory for remote invocation.
-
-  Args:
-    fn-name - Fully-qualified symbol (e.g., 'my.ns/fetch-data)
-    spin-factory-fn - Function that takes arg-map, returns core.async channel"
-  [fn-name spin-factory-fn]
-  (swap! remote-spin-registry assoc fn-name spin-factory-fn))
-
-(defn get-remote-spin
-  "Look up a registered remote spin factory.
-
-  Returns nil if not found."
-  [fn-name]
-  (get @remote-spin-registry fn-name))
-
-;; =============================================================================
-;; Remote Invocation State
-;; =============================================================================
-
-(def system-peer
-  "Atom holding the current kabel peer for remote communication.
-
-  Set via (set-system-peer! peer) before invoking remote spins.
-  Can be nil if only acting as a server (receiving invocations)."
-  (atom nil))
+(defonce ^:private system-peer (atom nil))
 
 (defn set-system-peer!
-  "Set the kabel peer for remote invocation.
-
-  Must be called before using invoke-remote-spin."
+  "Set the local Kabel peer for outbound calls. Pass nil on shutdown."
   [peer]
   (reset! system-peer peer))
 
 (defn get-system-peer
-  "Get the current kabel peer, throwing if not set."
+  "Return the local Kabel peer or throw if it has not been configured."
   []
   (or @system-peer
-      (throw (ex-info "System peer not set. Call set-system-peer! first."
-                      {:hint "Use (set-system-peer! peer) after connecting"}))))
+      (throw (ex-info "Set the local Kabel peer with set-system-peer!"
+                      {:type ::missing-peer}))))
 
-;; =============================================================================
-;; Response Handler Registry
-;; =============================================================================
+(def ^:dynamic *timeout-ms*
+  "Default RPC deadline in milliseconds. The receiver also bounds each call."
+  30000)
 
-(def ^:private response-handlers
-  "Map of request-id -> callback function for pending remote invocations."
-  (atom {}))
+(v2/convey *timeout-ms*)
+(v2/convey ds/*principal*)
 
-(defn register-response-handler!
-  "Register a callback for a pending remote invocation.
+(def ^:private max-timeout-ms 300000)
 
-  The callback receives the response map with :result or :error."
-  [request-id callback]
-  (swap! response-handlers assoc request-id callback))
+(defn- valid-timeout? [ms]
+  (and (integer? ms) (<= 1 ms max-timeout-ms)))
 
-(defn unregister-response-handler!
-  "Remove a response handler after completion."
-  [request-id]
-  (swap! response-handlers dissoc request-id))
+(defn- timeout-error [fn-name ms]
+  (ex-info "Remote invocation timed out"
+           {:type ::timeout :fn-name fn-name :timeout-ms ms}))
 
-(defn get-response-handler
-  "Get the response handler for a request-id."
-  [request-id]
-  (get @response-handlers request-id))
-
-(defn handle-response!
-  "Dispatch a response to its registered handler.
-
-  Called by the middleware when receiving ::invoke-result messages."
-  [{:keys [request-id] :as response}]
-  (when-let [handler (get-response-handler request-id)]
-    (unregister-response-handler! request-id)
-    (handler response)))
-
-(defn fail-all-response-handlers!
-  "Fail and remove every pending response handler.
-
-  A handler is registered per in-flight remote invocation and is otherwise
-  removed only when its `::invoke-result` arrives (`handle-response!`). If a
-  response never comes — peer disconnect, dropped message, shutdown — the
-  handler would strand forever. Call this from a disconnect/shutdown hook so
-  pending callers are failed (and the registry cleared) rather than leaking.
-
-  `error` is an error value (e.g. an ex-info) delivered to each handler as
-  `{:request-id <id> :error error}`."
-  [error]
-  (let [pending @response-handlers]
-    (reset! response-handlers {})
-    (doseq [[request-id handler] pending]
-      (try
-        (handler {:request-id request-id :error error})
-        (catch #?(:clj Throwable :cljs :default) _ nil)))))
-
-;; =============================================================================
-;; Utility: Throwable detection
-;; =============================================================================
-
-(defn throwable?
-  "Check if a value is a Throwable (JVM) or Error (JS)."
-  [x]
+(defn- throwable? [x]
   (instance? #?(:clj Throwable :cljs js/Error) x))
+
+(defn- failure [x]
+  (if (throwable? x) x (ex-info "Remote body threw a non-error value" {:thrown x})))
+
+(defn channel-op
+  "An await-op start function for a single core.async take. A closed channel
+   resolves to nil and a Throwable or JS Error rejects the operation."
+  [ch]
+  (fn [resolve reject]
+    ;; The private port makes the pending take withdrawable without closing ch.
+    (let [cancel (a/chan)]
+      (v2/on-cancel! #(a/close! cancel))
+      (a/go
+        (let [[value port] (a/alts! [cancel ch] :priority true)]
+          (cond
+            (= port cancel) (resolve nil)
+            (throwable? value) (reject value)
+            :else (resolve value)))))))
+
+;; Each call has a cancellation latch. A cancellation can win the race with
+;; authorization of the original request. Keep that latch until the original
+;; consumes it or its deadline expires. No engine objects are stored here.
+(defonce ^:private calls (atom {}))
+
+(defn- forget-call! [id slot]
+  (swap! calls #(if (identical? slot (get % id)) (dissoc % id) %)))
+
+(defn- cancel-call! [id ms]
+  (let [new-slot {:cancel (a/chan) :started? false}
+        [before after] (swap-vals! calls #(if (contains? % id) % (assoc % id new-slot)))
+        slot (get after id)]
+    (a/close! (:cancel slot))
+    (when-not (contains? before id)
+      (a/take! (a/timeout ms) (fn [_] (forget-call! id slot))))
+    :cancelled))
+
+(defn- claim-call! [id]
+  (let [fresh (a/chan)
+        [before after] (swap-vals! calls
+                                   (fn [m]
+                                     (let [slot (get m id)]
+                                       (if (:started? slot)
+                                         m
+                                         (assoc m id {:cancel (or (:cancel slot) fresh)
+                                                      :started? true})))))]
+    (when-not (:started? (get before id))
+      (get after id))))
+
+(defn- start-body! [factory w args reply]
+  (let [h (binding [v2/*world* w] (factory args))]
+    (try
+      (let [withdraw (v2/value-async h (fn [v err?] (a/put! reply [v err?])))]
+        (fn []
+          (try (withdraw) (finally (v2/release! h)))))
+      (catch #?(:clj Throwable :cljs :default) e
+        (v2/release! h)
+        (throw e)))))
+
+(defn- serve-call [id fn-name factory args ms]
+  (if-let [{:keys [cancel] :as slot} (claim-call! id)]
+    (let [deadline (a/timeout ms)
+          principal ds/*principal*]
+      (a/go
+        (try
+          (let [[_ port] (a/alts! [cancel] :default ::start)]
+            (if (= port cancel)
+              (ex-info "Remote invocation cancelled" {:type ::cancelled})
+              (let [reply (a/promise-chan)
+                    stop! (binding [ds/*principal* principal]
+                            (start-body! factory
+                                         (or (get-world (::world-id args))
+                                             (throw (ex-info "No world registered for remote invocation"
+                                                             {:type ::unknown-world
+                                                              :world-id (::world-id args)})))
+                                         args reply))]
+                (try
+                  (let [[[value failed?] port] (a/alts! [reply cancel deadline] :priority true)]
+                    (cond
+                      (= port cancel) (ex-info "Remote invocation cancelled" {:type ::cancelled})
+                      (= port deadline) (timeout-error fn-name ms)
+                      (or failed? (throwable? value)) (failure value)
+                      :else {::value value}))
+                  (finally (stop!))))))
+          (catch #?(:clj Throwable :cljs :default) e (failure e))
+          (finally (forget-call! id slot)))))
+    (ex-info "Duplicate RPC request" {:type ::duplicate-request})))
+
+(defn register-remote-spin!
+  "Register a named (fn [args] …) that creates a v2 spin in the addressed world.
+   The same registry and authorization gate serve starts and cancellations."
+  [fn-name factory]
+  (ds/register-remote-fn!
+   fn-name
+   (fn [args]
+     (let [{:keys [request-id timeout-ms cancel?]} (::call args)]
+       (if (and (uuid? request-id) (valid-timeout? timeout-ms))
+         (let [id [fn-name (:sub ds/*principal*) request-id]]
+           (if cancel?
+             (cancel-call! id timeout-ms)
+             (serve-call id fn-name factory args timeout-ms)))
+         (ex-info "Invalid Spindel RPC control data" {:type ::invalid-request}))))))
+
+(defn- invoke [peer remote-id fn-name args ms]
+  (if (or (= remote-id (:id @peer)) (remote/connected? peer remote-id))
+    (remote/invoke peer remote-id fn-name args {:timeout-ms ms})
+    (throw (ex-info "Not connected to remote peer"
+                    {:type :kabel.remote/not-connected :remote remote-id}))))
+
+(defn remote-op
+  "An await-op start function that invokes a registered remote spin.
+   scope is a peer id or [peer-id world-id]. Cancelling sends a cancellation to
+   the same authorized endpoint. The server deadline bounds orphaned work
+   when the connection breaks."
+  [scope fn-name args]
+  (fn [resolve reject]
+    (let [[remote-id world-id] (if (vector? scope) scope [scope nil])
+          peer (get-system-peer)
+          ms *timeout-ms*
+          _ (when-not (valid-timeout? ms)
+              (throw (ex-info "Invalid RPC deadline" {:type ::invalid-timeout :timeout-ms ms})))
+          wire-args (assoc args ::world-id world-id
+                           ::call {:request-id (random-uuid) :timeout-ms ms})
+          cancel (a/chan)
+          deadline (a/timeout ms)
+          reply (invoke peer remote-id fn-name wire-args ms)]
+      (v2/on-cancel! #(a/close! cancel))
+      (a/go
+        (try
+          (let [[value port] (a/alts! [reply cancel deadline] :priority true)]
+            (cond
+              (= port reply)
+              (cond
+                (throwable? value) (reject value)
+                (and (map? value) (contains? value ::value)) (resolve (::value value))
+                :else (reject (ex-info "Remote invocation returned an invalid reply"
+                                       {:type ::invalid-reply :fn-name fn-name})))
+
+              (= port cancel)
+              (do
+                ;; The original response is produced after its demand and handle
+                ;; are dropped. Wait only within the original deadline.
+                (try
+                  (invoke peer remote-id fn-name (assoc-in wire-args [::call :cancel?] true) ms)
+                  (catch #?(:clj Throwable :cljs :default) _ nil))
+                (a/alts! [reply deadline] :priority true)
+                (resolve nil))
+
+              :else (reject (timeout-error fn-name ms))))
+          (catch #?(:clj Throwable :cljs :default) e (reject e)))))))

@@ -1,46 +1,50 @@
 (ns org.replikativ.spindel.distributed.cross-runtime-server
-  "JVM side of the cross-runtime bidirectional sync proof: a kabel server holding a
-   G-Set (contributing :jvm), synced as the topic owner. `-main` runs it, polls its
-   own G-Set, and exits 0 the moment the cljs(node) client's :cljs arrives over the
-   wire (proving client->server), or 2 on timeout."
-  (:require [kabel.peer :as peer]
+  (:require [clojure.core.async :as a]
             [kabel.http-kit :as http-kit]
-            [kabel.pubsub :as pubsub]
+            [kabel.peer :as peer]
+            [kabel.remote :as remote]
+            [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
-            [yggdrasil.convergent.gset :as g]
-            [superv.async :refer [S <??]]))
+            [org.replikativ.spindel.distributed.integration-test :refer [await-port free-port]]
+            [org.replikativ.spindel.distributed.signal-sync :as ss]
+            [org.replikativ.spindel.v2.core :as v2]
+            [superv.async :refer [S]]))
 
-(defonce state (atom nil))
-
-(defn start! []
-  (let [handler (http-kit/create-http-kit-handler! S c/url c/server-id)
-        server  (peer/server-peer S handler c/server-id
-                                  (pubsub/make-pubsub-peer-middleware {}) (c/wire-middleware))
-        sig     (atom (c/mem-gset "server"))]
-    (<?? S (peer/start server))
-    (c/sync-gset! server sig true)
-    (c/add! sig :jvm)                        ; the JVM peer contributes :jvm
-    (reset! state {:server server :sig sig})
-    server))
-
-(defn elements [] (when-let [{:keys [sig]} @state] (c/els sig)))
-
-(defn stop! []
-  (when-let [{:keys [server]} @state] (<?? S (peer/stop server)))
-  (reset! state nil))
-
-(defn -main [& _]
-  (start!)
-  (println "CROSS-RUNTIME-SERVER-UP" c/url)
-  (flush)
-  (loop [n 0]
-    (let [els (elements)]
-      (cond
-        (contains? els :cljs)
-        (do (println "SERVER-GOT-CLJS" (pr-str els)) (flush) (stop!) (System/exit 0))
-
-        (> n 60)
-        (do (println "SERVER-TIMEOUT" (pr-str els)) (flush) (stop!) (System/exit 2))
-
-        :else
-        (do (Thread/sleep 500) (recur (inc n)))))))
+(defn -main [& [mode ready-file]]
+  (let [w (v2/world)
+        fork? (= "fork" mode)
+        signal (binding [v2/*world* w] (v2/signal #{:jvm}))
+        _ (v2/assoc-in-world! w [:kind] :root)
+        child (when fork? (v2/fork! w))
+        url (c/url (free-port))
+        server (peer/server-peer S (http-kit/create-http-kit-handler! S url c/server-id)
+                                 c/server-id c/mw)
+        [_ bus-out] (get-in @server [:volatile :chans])
+        disconnected (a/chan 1)
+        subscribed (c/when-value signal #(contains? % :cljs))
+        service (remote/serve server)]
+    (try
+      (dist/register-world! :default w)
+      (when child
+        (v2/assoc-in-world! child [:kind] :fork)
+        (dist/register-world! :fork child))
+      (a/sub bus-out ::remote/closed disconnected)
+      (await-port (peer/start server))
+      (c/sync-values! server signal true nil)
+      (if ready-file (spit ready-file (str url "\n")) (println "READY" url))
+      (flush)
+      (assert (= #{:jvm :cljs} (await-port (:port subscribed) 30000)))
+      (swap! signal conj :server-confirmed)
+      (assert (= c/client-id (:remote (await-port disconnected 30000))))
+      (println "SERVER-OK")
+      (finally
+        ((:stop subscribed))
+        (ss/unexport-signal! server c/topic signal)
+        (a/unsub bus-out ::remote/closed disconnected)
+        ((:stop! service))
+        (await-port (peer/stop server))
+        (dist/unregister-world! :default)
+        (dist/unregister-world! :fork)
+        (v2/release! signal)
+        (when child (v2/release-world! child))
+        (v2/release-world! w)))))

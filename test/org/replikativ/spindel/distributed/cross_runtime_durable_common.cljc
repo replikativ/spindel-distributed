@@ -15,17 +15,19 @@
             [yggdrasil.storage :as ygg-storage]
             [yggdrasil.wire :as wire]))
 
-(def port 47401)
-(def url (str "ws://localhost:" port))
 (def server-id #uuid "dddddddd-0000-0000-0000-000000000001")
 (def client-id #uuid "dddddddd-0000-0000-0000-000000000002")
 (def store-topic :xrt-dur/nodes)   ; konserve-sync store topic (the server owns it)
 (def value-topic :xrt-dur/value)   ; signal-sync value topic (the server owns it)
 (def gid "xrt-dur-gset")
 
-;; fixed file paths (same machine, separate stores) — the script cleans them.
-(def server-path "/tmp/xrt-dur-server")
-(def client-path "/tmp/xrt-dur-client")
+(def ^:private store-dir
+  (or #?(:clj (System/getenv "SPINDEL_DURABLE_STORE_DIR")
+         :cljs (aget (.-env js/process) "SPINDEL_DURABLE_STORE_DIR"))
+      ".internal/distributed"))
+
+(def server-path (str store-dir "/xrt-dur-server"))
+(def client-path (str store-dir "/xrt-dur-client"))
 ;; the client store's id is FIXED so the cold-restart reopen resolves the same store.
 (def client-store-id #uuid "dddddddd-0000-0000-0000-0000000000c1")
 
