@@ -9,9 +9,7 @@
             [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote] :include-macros true]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
             [org.replikativ.spindel.v2.core :as v2 :include-macros true]
-            [org.replikativ.spindel.v2.host :as host]
-            [org.replikativ.spindel.v2.lifetime :as lifetime]
-            [org.replikativ.spindel.v2.rows :as rows]
+            [org.replikativ.spindel.v2.diagnostics :as diag]
             [superv.async :refer [S]])
   #?(:cljs (:require-macros [org.replikativ.spindel.distributed.acceptance :refer [take!]])))
 
@@ -43,11 +41,13 @@
 (def server-principal {:sub "fixture-server" :role "server"})
 (def client-principal {:sub "fixture-client" :role "member"})
 
+(defn- counts [snapshot]
+  (check (some? (:rows-by-kind snapshot)) "verification row counts are available")
+  (select-keys snapshot [:worlds :watches :rows-by-kind]))
+
 (defn census [w]
-  (v2/call-in! w
-               #(assoc (lifetime/census (aget ^objects w rows/W-FAMILY)
-                                        (aget ^objects w rows/W-WATCHES) nil)
-                       :rows (host/msize (aget ^objects w rows/W-REG)))))
+  ;; A host item, ordered after the world's earlier ingress like the call-in! it replaces.
+  (counts (v2/host-call! w #(diag/census w))))
 
 (defonce ^:private fixtures (atom {}))
 
@@ -62,7 +62,7 @@
   (keyword "acceptance" (name world-id)))
 
 (defn side! [server?]
-  (let [w (v2/world {:verify? true})
+  (let [w (v2/world {:verify-rows? true})
         id (if server? :server-world :client-world)
         side {:world w :world-id id :peer-id (if server? server-id client-id)
               :remote-id (if server? client-id server-id)
@@ -83,13 +83,12 @@
   (dist/unregister-world! world-id)
   (v2/release! source)
   (v2/release! replica)
-  (let [left (v2/release-world! world)
-        complete (a/promise-chan)]
+  (let [complete (a/promise-chan)]
+    (v2/release-world! world)
     (v2/on-complete world
-                    #(a/put! complete
-                             {:rows (left)
-                              :worlds (:worlds (lifetime/census (aget ^objects world rows/W-FAMILY)
-                                                                (aget ^objects world rows/W-WATCHES) nil))}))
+                    #(let [{:keys [worlds rows-by-kind]} (counts (diag/census world))]
+                       (a/put! complete {:rows (dec (reduce + 0 (vals rows-by-kind)))
+                                         :worlds worlds})))
     complete))
 
 (defn- fixture []
@@ -479,7 +478,7 @@
                   (dist/session-status session)) "replacement epoch has zero handlers")
         (check (nil? (dist/session (:peer session) (:remote-id session))) "retired route was removed")
         (check (zero? @(:unexpected-bodies side)) "denied and withdrawn calls never entered their bodies")
-        (check (= (:baseline side) (census world)) "world row and lifetime census after churn")
+        (check (= (:baseline side) (census world)) "world, watch and registered-row census after churn")
         true)
       (catch #?(:clj Throwable :cljs :default) e e))))
 
