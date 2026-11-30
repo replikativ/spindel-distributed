@@ -246,11 +246,11 @@
     (v2/on-joined task #(a/close! done))
     done))
 
-(defn- pending [session]
+(defn- session-state [session ready?]
   (let [port (a/promise-chan)
         state (:state session)
         key (random-uuid)
-        report #(when (seq (:pending %)) (packet! port true))]
+        report #(when (ready? %) (packet! port true))]
     (add-watch state key (fn [_ _ _ value] (report value)))
     (report @state)
     (a/go (try (take! port)
@@ -271,7 +271,7 @@
               task (binding [v2/*world* w]
                      (v2/task (v2/await-op (dist/remote-op session 'fixture/blocked {}))))]
           (try
-            (take! (pending session))
+            (take! (session-state session #(seq (:pending %))))
             (v2/cancel-task! task)
             (take! (joined task))
             (check (nil? (a/poll! out)) "withdrawal before dispatch sends no frame")
@@ -374,6 +374,12 @@
               (check (= [true false] (take! (call! world control scope id stage))) "call parked before withdrawal")
               (v2/cancel-task! task)
               (take! (joined task))
+              ;; The task's join does not cover the call: h is a computation,
+              ;; cancelled when it lost the task's demand, and its cancel frame
+              ;; is sent asynchronously. The frame is queued before the call
+              ;; leaves the pending table, so later frames reach the receiver
+              ;; after it.
+              (take! (session-state session #(empty? (:pending %))))
               (if (= mode :park)
                 (do
                   (check (= [true false] (take! (call! world control scope id :cancelling)))
