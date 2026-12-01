@@ -8,7 +8,7 @@
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
             [org.replikativ.spindel.distributed.cross-runtime-durable-common :as durable]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.core :as core]
             [superv.async :refer [S]]
             [yggdrasil.convergent :as yc]
             [yggdrasil.convergent.gset :as g]))
@@ -28,8 +28,8 @@
                     store (cps/unwrap-result v)
                     client (peer/client-peer S durable/client-id c/mw
                                              (durable/wire-middleware (:storage store)))
-                    w (v2/world)
-                    signal (binding [v2/*world* w] (v2/signal store))
+                    w (core/world)
+                    signal (binding [core/*world* w] (core/signal store))
                     nodes-ready (a/promise-chan)
                     updated (a/promise-chan)]
                 (try
@@ -56,8 +56,8 @@
                   :ok
                   (finally
                     (peer/disconnect! client)
-                    (v2/release! signal)
-                    (v2/release-world! w))))
+                    (core/release! signal)
+                    (core/release-world! w))))
               (catch :default e (js/console.error e) :failed))]
         (println (if (= result :ok) "CLIENT-OK" "CLIENT-FAILED"))
         (js/process.exit (if (= result :ok) 0 1))))))

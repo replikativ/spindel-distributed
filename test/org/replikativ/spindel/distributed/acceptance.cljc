@@ -8,8 +8,8 @@
             [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote] :include-macros true]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2 :include-macros true]
-            [org.replikativ.spindel.v2.diagnostics :as diag]
+            [org.replikativ.spindel.core :as core :include-macros true]
+            [org.replikativ.spindel.diagnostics :as diag]
             [superv.async :refer [S]])
   #?(:cljs (:require-macros [org.replikativ.spindel.distributed.acceptance :refer [take!]])))
 
@@ -46,8 +46,8 @@
   (select-keys snapshot [:worlds :watches :rows-by-kind]))
 
 (defn census [w]
-  ;; A host item, ordered after the world's earlier ingress like the call-in! it replaces.
-  (counts (v2/host-call! w #(diag/census w))))
+  ;; A host item, ordered after the world's earlier ingress.
+  (counts (core/host-call! w #(diag/census w))))
 
 (defonce ^:private fixtures (atom {}))
 
@@ -62,7 +62,7 @@
   (keyword "acceptance" (name world-id)))
 
 (defn side! [server?]
-  (let [w (v2/world {:verify-rows? true})
+  (let [w (core/world {:verify-rows? true})
         id (if server? :server-world :client-world)
         side {:world w :world-id id :peer-id (if server? server-id client-id)
               :remote-id (if server? client-id server-id)
@@ -71,9 +71,9 @@
               :server? server? :events (atom {}) :sessions (a/chan 8)
               :anonymous (a/promise-chan) :wire-epoch (atom nil) :saved-result (atom nil)
               :mutations (atom 0) :unexpected-bodies (atom 0) :run-live? (atom true)
-              :source (v2/signal w 1) :replica (v2/signal w nil)
+              :source (core/signal w 1) :replica (core/signal w nil)
               :updates (atom []) :handshakes (atom 0)}]
-    (v2/assoc-in-world! w [:fixture] id)
+    (core/assoc-in-world! w [:fixture] id)
     (dist/register-world! id w)
     (swap! fixtures assoc id side)
     (assoc side :baseline (census w))))
@@ -81,24 +81,24 @@
 (defn close-side! [{:keys [world world-id source replica]}]
   (swap! fixtures dissoc world-id)
   (dist/unregister-world! world-id)
-  (v2/release! source)
-  (v2/release! replica)
+  (core/release! source)
+  (core/release! replica)
   (let [complete (a/promise-chan)]
-    (v2/release-world! world)
-    (v2/on-complete world
-                    #(let [{:keys [worlds rows-by-kind]} (counts (diag/census world))]
-                       (a/put! complete {:rows (dec (reduce + 0 (vals rows-by-kind)))
-                                         :worlds worlds})))
+    (core/release-world! world)
+    (core/on-complete world
+                      #(let [{:keys [worlds rows-by-kind]} (counts (diag/census world))]
+                         (a/put! complete {:rows (dec (reduce + 0 (vals rows-by-kind)))
+                                           :worlds worlds})))
     complete))
 
 (defn- fixture []
-  (get @fixtures (v2/get-in-world (v2/current-world) [:fixture])))
+  (get @fixtures (core/get-in-world (core/current-world) [:fixture])))
 
 (defn- parked-op [side id]
   (fn [resolve _]
-    (v2/on-cancel! #(do
-                      (mark! side [id :cancelling] true)
-                      (a/take! (event side [id :cleanup]) (fn [_] (resolve nil)))))
+    (core/on-cancel! #(do
+                        (mark! side [id :cancelling] true)
+                        (a/take! (event side [id :cleanup]) (fn [_] (resolve nil)))))
     (mark! side [id :started] true)
     (a/take! (event side [id :finish]) (fn [value] (when (some? value) (resolve value))))))
 
@@ -107,20 +107,20 @@
   ;; cancellation starts, so the fixture leaves no parked test takes.
   (let [op (parked-op side id)]
     (fn [resolve reject]
-      (v2/on-cancel! #(a/close! (event side [id :finish])))
+      (core/on-cancel! #(a/close! (event side [id :finish])))
       (op resolve reject))))
 
 (defn-spin-remote query [scope mode id value]
   ^:read-only
   (spin-remote scope [mode id value]
                (case mode
-                 :identity (do (v2/await-op (dist/channel-op (packet! (a/promise-chan) true)))
+                 :identity (do (core/await-op (dist/channel-op (packet! (a/promise-chan) true)))
                                {:principal (ds/current-principal)
                                 :session (dist/current-session)
-                                :world (v2/get-in-world (v2/current-world) [:fixture])})
+                                :world (core/get-in-world (core/current-world) [:fixture])})
                  :echo value
                  :error (throw (ex-info "Private server error" {:type ::body-broke :private "secret"}))
-                 (:park :stale) (v2/await-op (parked (fixture) id))
+                 (:park :stale) (core/await-op (parked (fixture) id))
                  (do (swap! (:unexpected-bodies (fixture)) inc)
                      (throw (ex-info "Fixture entered a denied or cancelled body" {:type ::unexpected-body}))))))
 
@@ -128,7 +128,7 @@
   (spin-remote scope [id]
                (let [side (fixture)]
                  (swap! (:mutations side) inc)
-                 (v2/await-op (parked side id)))))
+                 (core/await-op (parked side id)))))
 
 (defn-spin-remote control [scope id op]
   ^:read-only
@@ -136,7 +136,7 @@
                (let [side (fixture)]
                  (case op
                    (:started :authorizing :cancelling)
-                   (v2/await-op (dist/channel-op (event side [id op])))
+                   (core/await-op (dist/channel-op (event side [id op])))
                    :finish (do (mark! side [id :finish] :fresh-result) true)
                    :cleanup (do (mark! side [id :cleanup] true) true)
                    :auth-allowed (do (mark! side [id :auth-decision] true) true)
@@ -217,9 +217,9 @@
 (defn- observe! [h]
   (let [out (a/promise-chan)
         n (atom 0)
-        stop (v2/value-async h (fn [v error?]
-                                 (swap! n inc)
-                                 (packet! out [v error?])))]
+        stop (core/value-async h (fn [v error?]
+                                   (swap! n inc)
+                                   (packet! out [v error?])))]
     {:result out :count n :stop stop :handle h}))
 
 (defn- settle! [{:keys [result handle count stop]}]
@@ -231,10 +231,10 @@
       (catch #?(:clj Throwable :cljs :default) e e)
       (finally
         (stop)
-        (v2/release! handle)))))
+        (core/release! handle)))))
 
 (defn- call! [w f & args]
-  (binding [v2/*world* w] (settle! (observe! (apply f args)))))
+  (binding [core/*world* w] (settle! (observe! (apply f args)))))
 
 (defn- expect-error [type [value failed?]]
   (check (and failed? (= type (:type (ex-data value))))
@@ -243,7 +243,7 @@
 
 (defn- joined [task]
   (let [done (a/chan)]
-    (v2/on-joined task #(a/close! done))
+    (core/on-joined task #(a/close! done))
     done))
 
 (defn- session-state [session ready?]
@@ -268,17 +268,17 @@
         (check (= ::dist/hello (:type (take! out))) "hello before blocking dispatch")
         (a/>! in {:type ::dist/hello :peer-id server-id :epoch (random-uuid)})
         (let [session (dist/activate-session! (take! ready) client-principal)
-              task (binding [v2/*world* w]
-                     (v2/task (v2/await-op (dist/remote-op session 'fixture/blocked {}))))]
+              task (binding [core/*world* w]
+                     (core/task (core/await-op (dist/remote-op session 'fixture/blocked {}))))]
           (try
             (take! (session-state session #(seq (:pending %))))
-            (v2/cancel-task! task)
+            (core/cancel-task! task)
             (take! (joined task))
             (check (nil? (a/poll! out)) "withdrawal before dispatch sends no frame")
             (take! (dist/stop-session! session))
             (expect-error ::dist/disconnected (take! (call! w query session :echo nil nil)))
             (check (= 0 (:pending (dist/session-status session))) "blocked session drained")
-            (finally (v2/release! task))))
+            (finally (core/release! task))))
         true
         (catch #?(:clj Throwable :cljs :default) e e)
         (finally
@@ -308,9 +308,9 @@
 (defn detach-owner! [side peer]
   (ss/unexport-signal! peer (owner-topic (:world-id side)) (:source side)))
 
-(defn v2-snapshot [h]
+(defn handle-snapshot [h]
   (let [p (a/promise-chan)]
-    (v2/value-async h (fn [v failed?] (packet! p (if failed? v [v]))))
+    (core/value-async h (fn [v failed?] (packet! p (if failed? v [v]))))
     (a/go
       (try (first (take! p))
            (catch #?(:clj Throwable :cljs :default) e e)))))
@@ -331,7 +331,7 @@
     (a/go
       (try
         (check (= topic (take! ready)) "signal handshake completed")
-        (check (= n (take! (v2-snapshot (:replica side)))) "replica resumed with current snapshot")
+        (check (= n (take! (handle-snapshot (:replica side)))) "replica resumed with current snapshot")
         (check (= n @(:handshakes side)) "one handshake per epoch")
         true
         (catch #?(:clj Throwable :cljs :default) e e)))))
@@ -368,11 +368,11 @@
             (finally (swap! (:state session) update :pending dissoc rid))))
         (doseq [[mode stage] [[:auth-wait :authorizing] [:park :started]]]
           (let [id (random-uuid)
-                h (binding [v2/*world* world] (query scope mode id nil))
-                task (binding [v2/*world* world] (v2/task (v2/await h)))]
+                h (binding [core/*world* world] (query scope mode id nil))
+                task (binding [core/*world* world] (core/task (core/await h)))]
             (try
               (check (= [true false] (take! (call! world control scope id stage))) "call parked before withdrawal")
-              (v2/cancel-task! task)
+              (core/cancel-task! task)
               (take! (joined task))
               ;; The task's join does not cover the call: h is a computation,
               ;; cancelled when it lost the task's demand, and its cancel frame
@@ -390,8 +390,8 @@
                 (check (= [true false] (take! (call! world control scope id :auth-allowed)))
                        "authorization completion after withdrawal"))
               (finally
-                (v2/release! task)
-                (v2/release! h)))))
+                (core/release! task)
+                (core/release! h)))))
         (expect-error ::dist/not-authorized (take! (call! world cancel-run scope :other-room :fixture-run)))
         (check (= [false false] (take! (call! world cancel-run scope :allowed-room :fixture-run)))
                "separately authorized Run cancellation")
@@ -418,8 +418,8 @@
       (try
         (take! (subscribe! side session 1))
         (take! (before-reconnect! side session) exercise-timeout-ms)
-        (let [read (binding [v2/*world* world] (observe! (query scope :park read-id nil)))
-              write (binding [v2/*world* world] (observe! (mutate scope mutation-id)))]
+        (let [read (binding [core/*world* world] (observe! (query scope :park read-id nil)))
+              write (binding [core/*world* world] (observe! (mutate scope mutation-id)))]
           (try
             (doseq [id [read-id mutation-id]]
               (check (= [true false] (take! (call! world control scope id :started))) "request started before disconnect"))
@@ -438,12 +438,12 @@
             (take! (dist/stop-session! session))
             (check (= {:active? false :closed? true :pending 0 :incoming 0}
                       (dist/session-status session)) "old epoch has zero handlers")
-            (v2/write! source 2)
+            (core/write! source 2)
             true
             (finally
               (doseq [id [read-id mutation-id]] (mark! side [id :cleanup] true))
-              (v2/release! (:handle read))
-              (v2/release! (:handle write)))))
+              (core/release! (:handle read))
+              (core/release! (:handle write)))))
         (catch #?(:clj Throwable :cljs :default) e e)))))
 
 (defn- replacement! [side session]
@@ -458,23 +458,23 @@
         (take! (barrier! side session :replica-resume))
         (take! (subscribe! side session 2))
         (take! (barrier! side session :publish))
-        (v2/write! source 3)
+        (core/write! source 3)
         (take! (event side [:replica 3]))
         (check (= [1 2 3] @(:updates side)) "replica received one update per version")
         (check (= [1 false] (take! (call! world control scope nil :mutations))) "lost mutation committed once")
-        (let [stale-test (binding [v2/*world* world] (observe! (query scope :stale id nil)))]
+        (let [stale-test (binding [core/*world* world] (observe! (query scope :stale id nil)))]
           (try
             (take! (event side [:barrier :injected]))
             (check (nil? (a/poll! (:result stale-test))) "old epoch reply with new request id ignored")
             (check (= [true false] (take! (call! world control scope id :finish))) "release replacement call")
             (check (= [:fresh-result false] (take! (settle! stale-test))) "current epoch result won")
-            (finally (v2/release! (:handle stale-test)))))
-        (let [calls (binding [v2/*world* world]
+            (finally (core/release! (:handle stale-test)))))
+        (let [calls (binding [core/*world* world]
                       (mapv #(observe! (query scope :echo nil %)) (range 32)))]
           (try
             (doseq [[i call] (map-indexed vector calls)]
               (check (= [i false] (take! (settle! call))) "parallel request settled exactly once"))
-            (finally (doseq [call calls] (v2/release! (:handle call))))))
+            (finally (doseq [call calls] (core/release! (:handle call))))))
         (take! (barrier! side session :finished))
         (when-not server? (peer/disconnect! (:peer session)))
         (take! (:closed session))

@@ -1,16 +1,13 @@
 # Spindel Distributed
 
 `org.replikativ/spindel-distributed` provides peer RPC and Kabel pub/sub signal
-replication for Spindel engine v2. The module pins Spindel's `engine-v2` commit
-as a Git dependency until a v2 Maven release is available. The pin includes
-the ClojureScript `await-op` fix.
+replication for Spindel worlds. The module pins Spindel by Git commit until
+Spindel has a release coordinate.
 
 Use `{:local/root "../spindel-distributed"}` under
 `org.replikativ/spindel-distributed` in a sibling application's `deps.edn`.
-Until the pinned engine commit is reachable from the upstream repository,
-add `org.replikativ/spindel {:local/root "../spindel-v2-distributed"}` to that
-application's dependencies. See [Distributed RPC and signal sync](docs/distributed.md)
-for setup and the v1 migration.
+See [Distributed RPC and signal sync](docs/distributed.md) for setup and the
+migration from the bundled module.
 
 ## API
 
@@ -51,9 +48,9 @@ provides the caller's peer ID and epoch.
     (feed-for (ds/current-principal))))
 ```
 
-The calling function returns a v2 computation. Await it with `v2/await` in
-a body or `v2/value-async` on the host and release the handle with
-`v2/release!`. Successful nil invokes the host callback with `nil` and
+The calling function returns a computation. Await it with `core/await` in
+a body or `core/value-async` on the host and release the handle with
+`core/release!`, where `core` is `org.replikativ.spindel.core`. Successful nil invokes the host callback with `nil` and
 `false`. Failure invokes it with an exception and `true`. Exception
 `:type` values are qualified by `org.replikativ.spindel.distributed.core`.
 
@@ -88,7 +85,7 @@ It reserves one subscription per topic per connection, and
 
 ### Simmis integration
 
-- Register and unregister the v2 server world with
+- Register and unregister the server world with
   `dist/register-world!` and `dist/unregister-world!`. Release it after
   draining the sessions that serve it.
 - Compose Kabel JWT validation and `dist/middleware` in `runtimes/web.clj`.
@@ -106,22 +103,11 @@ It reserves one subscription per topic per connection, and
 - Resume receive-only signals with `subscribe-session-signal!`. Associate
   replica readiness with the matching handshake callback in the connection
   owner before exposing replicas from the new epoch.
-- Use `v2/value-async` at host call sites. Interpret `:type` in `ex-data` for
+- Use `core/value-async` at host call sites. Interpret `:type` in `ex-data` for
   reauthentication, denial and reconciliation. Keep the generated
   `defn-spin-remote` endpoint names and mark reads with `^:read-only`.
 
 ## Checks
-
-To run these checks against the unpublished commit, point Git at the
-sibling worktree from a shell in this repository. This uses a separate
-Git dependency cache.
-
-```sh
-export GITLIBS="$PWD/.internal/distributed/gitlibs"
-export GIT_CONFIG_COUNT=1
-export GIT_CONFIG_KEY_0="url.file://$(cd ../spindel-v2-distributed && pwd).insteadOf"
-export GIT_CONFIG_VALUE_0=https://github.com/replikativ/spindel.git
-```
 
 ```sh
 npm ci

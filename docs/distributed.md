@@ -7,8 +7,8 @@ session lifecycle, result types and Simmis call sites.
 
 Use `org.replikativ.spindel.distributed.signal-sync` with Kabel pub/sub
 middleware. Call `export-signal!` on the topic owner and
-`subscribe-signal!` on the other peer. Pass `:atom my-v2-signal` to
-`subscribe-signal!` and use `v2/track` to read it from a v2 body. Without
+`subscribe-signal!` on the other peer. Pass `:atom my-signal`, a Spindel signal, to
+`subscribe-signal!` and use `core/track` to read it from a body. Without
 `:atom`, the function returns a regular atom. Use `:on-handshake-complete`
 to receive the subscribed topic once catch-up finishes.
 
@@ -26,6 +26,7 @@ Detach using `unexport-signal!`, `unsubscribe-signal!` or
 
 Use the world registry in place of the execution-context registry.
 The macro and generated wire symbol names stay the same. Convert remote
-body effects and local awaits to the v2 equivalents. Replace
-`(await (chan->spin ch))` with `(v2/await-op (dist/channel-op ch))` for
-a raw core.async channel. Use `v2/value-async` at the host boundary.
+body effects and local awaits to `org.replikativ.spindel.core` (`core`
+below). Replace `(await (chan->spin ch))` with
+`(core/await-op (dist/channel-op ch))` for a raw core.async channel. Use
+`core/value-async` at the host boundary.

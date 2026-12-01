@@ -3,18 +3,18 @@
                :cljs [cljs.core.async :as a :include-macros true])
             [kabel.pubsub.protocol :as proto]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.core :as core]
             #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [async deftest is]])))
 
 (defn- read-signal [signal]
   (let [out (a/promise-chan)]
-    (v2/value-async signal #(a/put! out [%1 %2]))
+    (core/value-async signal #(a/put! out [%1 %2]))
     out))
 
 (defn- check-sync [check-done]
-  (let [w (v2/world)
-        signal (binding [v2/*world* w] (v2/signal #{:initial}))]
+  (let [w (core/world)
+        signal (binding [core/*world* w] (core/signal #{:initial}))]
     (a/go
       (try
         (let [seen (atom [])
@@ -50,11 +50,11 @@
             (is (= {:ok true :changed? true} result))
             (is (= [false false] packet))))
         (finally
-          (v2/release! signal)
-          (v2/release-world! w)
+          (core/release! signal)
+          (core/release-world! w)
           (check-done))))))
 
-(deftest v2-signal-handshake-and-async-merge
+(deftest signal-handshake-and-async-merge
   #?(:clj (let [done (promise)]
             (check-sync #(deliver done true))
             (is (= true (deref done 15000 ::timeout))))

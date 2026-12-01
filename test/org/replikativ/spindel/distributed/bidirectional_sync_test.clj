@@ -7,7 +7,7 @@
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
             [org.replikativ.spindel.distributed.integration-test :refer [await-port free-port]]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.core :as core]
             [superv.async :refer [S]]
             [yggdrasil.convergent :as yc]
             [yggdrasil.convergent.cdvcs :as cd]
@@ -28,8 +28,8 @@
       (is (= topic (deref ready 10000 ::timeout))))))
 
 (defn- with-mesh [values f]
-  (let [w (v2/world)
-        signals (binding [v2/*world* w] (mapv v2/signal values))
+  (let [w (core/world)
+        signals (binding [core/*world* w] (mapv core/signal values))
         url (c/url (free-port))
         sid (random-uuid)
         hub (peer/server-peer S (http-kit/create-http-kit-handler! S url sid) sid c/mw)
@@ -45,8 +45,8 @@
           (peer/unregister-peer! (:id @client)))
         (ss/unsync-signal! hub topic (first signals) :owner? true)
         (await-port (peer/stop hub))
-        (run! v2/release! signals)
-        (v2/release-world! w)))))
+        (run! core/release! signals)
+        (core/release-world! w)))))
 
 (defn- mem-gset [id]
   (g/gset id {:store-config {:backend :memory :id (random-uuid)}}))
@@ -90,7 +90,7 @@
       (swap! s g/conj :second)
       (is (= #{:first :second}
              (g/elements (await-value c #(= #{:first :second} (g/elements %))))))
-      (is (empty? (yc/delta-of (v2/value s 10000 ::timeout)))))))
+      (is (empty? (yc/delta-of (core/value s 10000 ::timeout)))))))
 
 (defn- mem-cdvcs [author]
   (cd/cdvcs "doc" {:author author :store-config {:backend :memory :id (random-uuid)}}
@@ -100,8 +100,8 @@
   (with-mesh [(cd/commit (mem-cdvcs "server") "server" [[:assoc :s 1]])
               (cd/commit (mem-cdvcs "client") "client" [[:assoc :c 1]])]
     (fn [hub [client] [s c]]
-      (let [frontier (into (cd/heads (v2/value s 10000 ::timeout))
-                           (cd/heads (v2/value c 10000 ::timeout)))
+      (let [frontier (into (cd/heads (core/value s 10000 ::timeout))
+                           (cd/heads (core/value c 10000 ::timeout)))
             opts (delta-opts cd/full-delta)]
         (is (= 2 (count frontier)))
         (on-topic! hub s true opts)
@@ -109,7 +109,7 @@
         (doseq [signal [s c]]
           (is (= frontier (cd/heads (await-value signal #(= frontier (cd/heads %))))))))
       (swap! s #(cd/merge % "server" %))
-      (let [resolved (cd/heads (v2/value s 10000 ::timeout))]
+      (let [resolved (cd/heads (core/value s 10000 ::timeout))]
         (is (= 1 (count resolved)))
         (is (= resolved (cd/heads (await-value c #(= resolved (cd/heads %))))))))))
 

@@ -49,7 +49,7 @@ After dispatch withdrawal sends a cancellation on the same session and
 settles the local await operation. The server reserves the request before
 waiting on authorization and can cancel even during that wait. Cancellation
 must match the original subject and request on the physical connection.
-The server creates an owned v2 task, cancels it on cancellation, disconnect
+The server creates an owned task, cancels it on cancellation, disconnect
 or deadline, awaits on-joined, and releases its handle before returning a
 terminal response. Cleanups that take time keep the server session draining.
 An application Run owner controls Run cancellation, via a separate mutation

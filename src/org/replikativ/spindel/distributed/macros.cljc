@@ -1,7 +1,7 @@
 (ns org.replikativ.spindel.distributed.macros
-  "Define v2 RPC functions with explicit wire arguments."
+  "Define Spindel RPC functions with explicit wire arguments."
   (:require [org.replikativ.spindel.distributed.core :as dist]
-            [org.replikativ.spindel.v2.core :as v2 :include-macros true]
+            [org.replikativ.spindel.core :as core :include-macros true]
             #?@(:clj [[clojure.tools.analyzer.jvm :as ana.jvm]
                       [cljs.analyzer :as ana.js]
                       [clojure.walk :as walk]]))
@@ -34,7 +34,7 @@
 
 #?(:clj
    (defmacro defn-spin-remote
-     "Define a function returning a v2 spin. Each (spin-remote scope [args] body)
+     "Define a function returning a spin. Each (spin-remote scope [args] body)
       registers body as an RPC task, and passes only the listed arguments
       to it. Set ^:no-validate on the function name to skip free-variable analysis."
      {:style/indent [1 :form [1]]}
@@ -59,11 +59,11 @@
                        arg-map (into {} (map (juxt keyword identity)) explicit-args)]
                    (swap! registrations conj
                           `(dist/register-remote-spin!
-                            '~id (fn [{:keys ~explicit-args}] (v2/task ~@remote-body))))
-                   `(v2/await-op (dist/remote-op ~scope '~id ~arg-map
-                                                 {:read-only? ~(boolean (:read-only (meta form)))}))))
+                            '~id (fn [{:keys ~explicit-args}] (core/task ~@remote-body))))
+                   `(core/await-op (dist/remote-op ~scope '~id ~arg-map
+                                                   {:read-only? ~(boolean (:read-only (meta form)))}))))
                form))
            body (walk/postwalk rewrite (cons 'do body))]
        `(do
           ~@@registrations
-          (defn ~fn-name ~args (v2/spin ~body))))))
+          (defn ~fn-name ~args (core/spin ~body))))))

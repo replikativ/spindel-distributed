@@ -6,7 +6,7 @@
             [kabel.pubsub :as pubsub]
             [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote] :include-macros true]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2 :include-macros true]))
+            [org.replikativ.spindel.core :as core :include-macros true]))
 
 (def server-id #uuid "cccccccc-0000-0000-0000-000000000001")
 (def client-id #uuid "cccccccc-0000-0000-0000-000000000002")
@@ -33,13 +33,13 @@
         k (random-uuid)
         check (fn [v] (when (pred v) (a/put! port v)))]
     (add-watch signal k (fn [_ _ _ new] (check new)))
-    (v2/value-async signal (fn [v err?] (when-not err? (check v))))
+    (core/value-async signal (fn [v err?] (when-not err? (check v))))
     {:port port :stop #(remove-watch signal k)}))
 
 (defn-spin-remote calculate [scope n]
   (spin-remote scope [n]
                (if (neg? n)
                  (throw (ex-info "negative value" {:type ::negative}))
-                 [(inc n) (v2/get-in-world (v2/current-world) [:kind])])))
+                 [(inc n) (core/get-in-world (core/current-world) [:kind])])))
 
 (defn url [port] (str "ws://127.0.0.1:" port))
