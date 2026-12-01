@@ -2,7 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.distributed.macros :refer [defn-spin-remote spin-remote]]
-            [org.replikativ.spindel.v2.core :as v2]))
+            [org.replikativ.spindel.core :as core]))
 
 (defn-spin-remote add [scope a b]
   (spin-remote scope [a b] (+ a b)))
@@ -19,12 +19,12 @@
       (is (= #{'captured} (:missing (ex-data cause)))))))
 
 (deftest world-routing
-  (let [w (v2/world)]
+  (let [w (core/world)]
     (try
       (is (identical? w (dist/register-world! :default w)))
       (is (identical? w (dist/get-world nil)))
       (is (some #{:default} (dist/list-worlds)))
       (finally
         (dist/unregister-world! :default)
-        (v2/release-world! w)))
+        (core/release-world! w)))
     (is (nil? (dist/get-world :default)))))

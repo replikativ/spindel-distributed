@@ -1,7 +1,7 @@
 {:paths ["src"]
  :deps {org.replikativ/spindel
         {:git/url "https://github.com/replikativ/spindel.git"
-         :git/sha "d1c9096156898b83c6d17b59d8c9cdaea0451cec"}
+         :git/sha "041e3dbbb1014aa5b5daeef195f20870b3280d57"}
         org.replikativ/kabel {:mvn/version "0.3.139"}
         org.clojure/core.async {:mvn/version "1.9.865"}
         is.simm/distributed-scope {:mvn/version "0.1.11"
@@ -16,7 +16,7 @@
                       org.replikativ/datahike {:mvn/version "0.8.1910" :exclusions [is.simm/partial-cps]}
                       org.replikativ/geschichte {:mvn/version "0.1.25" :exclusions [is.simm/partial-cps]}
                       org.replikativ/persistent-sorted-set {:mvn/version "0.5.145" :exclusions [is.simm/partial-cps]}}
-         :jvm-opts ["-Dspindel.v2.check-writes=true"]
+         :jvm-opts ["-Dspindel.check-writes=true"]
          :exec-fn cognitect.test-runner.api/test}
   :acceptance-server {:main-opts ["-m" "org.replikativ.spindel.distributed.acceptance-server"]}
   :format {:extra-deps {cljfmt/cljfmt {:mvn/version "0.9.2"}}

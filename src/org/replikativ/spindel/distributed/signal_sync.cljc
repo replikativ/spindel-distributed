@@ -1,11 +1,11 @@
 (ns org.replikativ.spindel.distributed.signal-sync
-  "Replicate v2 signal values and convergent deltas through Kabel pub/sub."
+  "Replicate Spindel signal values and convergent deltas through Kabel pub/sub."
   (:require #?(:clj [clojure.core.async :as a :refer [chan put! close!]]
                :cljs [cljs.core.async :as a :refer [chan put! close!] :include-macros true])
             [kabel.pubsub :as pubsub]
             [kabel.pubsub.protocol :as proto]
             [org.replikativ.spindel.distributed.core :as dist]
-            [org.replikativ.spindel.v2.core :as v2]))
+            [org.replikativ.spindel.core :as core]))
 
 (defn- packet! [ch packet]
   (put! ch packet)
@@ -14,13 +14,13 @@
 
 (defn- read-value [signal]
   (let [ch (chan 1)]
-    (if (v2/handle? signal)
-      (v2/value-async signal (fn [value error?] (packet! ch [value error?])))
+    (if (core/handle? signal)
+      (core/value-async signal (fn [value error?] (packet! ch [value error?])))
       (packet! ch [@signal false]))
     ch))
 
 (defn- commit! [signal old new]
-  (if (v2/handle? signal)
+  (if (core/handle? signal)
     ;; CLJS handles support atomic swap!, but have no compare-and-set protocol.
     (let [matched? (volatile! false)]
       (swap! signal (fn [current]
@@ -243,7 +243,7 @@
   "Subscribe to a remote signal via Kabel pub/sub.
 
   Returns a plain atom kept in sync with the server's signal — a value holder.
-  Pass a v2 signal as `:atom` and use `v2/track` to consume the remote value
+  Pass a Spindel signal as `:atom` and use `core/track` to consume the remote value
   reactively. For change notifications use `:on-update`.
 
   Args:
@@ -253,13 +253,13 @@
               :initial-value  - Initial value before handshake (default nil)
               :on-update      - (fn [new-val]) callback on each update
               :on-handshake-complete - called with the topic once catch-up finishes
-              :atom           - Hold state in this atom or v2 signal instead of a fresh atom
+              :atom           - Hold state in this atom or Spindel signal instead of a fresh atom
               :merge-fn       - STATE-path JOIN for convergent values (else LWW)
               :apply-delta-fn - OP-path apply for live deltas (`{:delta δ}`)
               :sync?          - true ⇒ hooks return a value; absent ⇒ await a CPS
               :state-fn       - project to a serializable handshake snapshot
 
-  Returns: the atom (or v2 signal) holding the remote signal's value"
+  Returns: the atom (or Spindel signal) holding the remote signal's value"
   [peer topic & {:keys [initial-value on-update atom merge-fn apply-delta-fn sync? state-fn on-handshake-complete]}]
   (let [;; Create local state holder
         local (or atom (clojure.core/atom initial-value))
