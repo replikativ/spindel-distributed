@@ -31,6 +31,7 @@
         b-peer (peer/client-peer S (random-uuid) c/mw (durable/wire-middleware (:storage b)))
         a-ready (promise)
         b-ready (promise)
+        mesh-ready (promise)
         union? #(= #{:a :b} (g/elements %))
         a-value (c/when-value a-sig union?)
         b-value (c/when-value b-sig union?)
@@ -47,7 +48,10 @@
       (is (= true (deref a-ready 10000 ::timeout)))
       (is (= true (deref b-ready 10000 ::timeout)))
       (ss/sync-signal! a-peer :mesh/value a-sig (assoc opts :owner? true))
-      (ss/sync-signal! b-peer :mesh/value b-sig opts)
+      (ss/sync-signal! b-peer :mesh/value b-sig
+                       (assoc opts :on-handshake-complete #(deliver mesh-ready %)))
+      ;; A converged value can arrive before Kabel has finished the snapshot.
+      (is (= :mesh/value (deref mesh-ready 10000 ::timeout)))
       (is (union? (await-port (:port a-value))))
       (is (union? (await-port (:port b-value))))
       (is (union? (open a-cfg)))
