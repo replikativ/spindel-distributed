@@ -8,7 +8,7 @@
 
 (defn- channel-packet [input]
   (let [w (core/world)
-        h (binding [core/*world* w]
+        h (core/with-world w
             (core/spin (core/await-op (dist/channel-op input))))
         out (a/promise-chan)]
     (core/value-async h (fn [v error?] (a/put! out [v error?])))

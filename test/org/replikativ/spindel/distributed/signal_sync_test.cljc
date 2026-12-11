@@ -14,7 +14,7 @@
 
 (defn- check-sync [check-done]
   (let [w (core/world)
-        signal (binding [core/*world* w] (core/signal #{:initial}))]
+        signal (core/with-world w (core/signal #{:initial}))]
     (a/go
       (try
         (let [seen (atom [])

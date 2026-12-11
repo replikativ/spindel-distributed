@@ -19,7 +19,7 @@
                           {:sync? true})
                   (g/conj :alpha) (g/conj :beta))
         w (core/world)
-        signal (binding [core/*world* w] (core/signal store))
+        signal (core/with-world w (core/signal store))
         url (c/url (free-port))
         id durable/server-id
         server (peer/server-peer S (http-kit/create-http-kit-handler! S url id)

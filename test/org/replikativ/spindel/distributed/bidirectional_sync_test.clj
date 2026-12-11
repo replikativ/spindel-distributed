@@ -29,7 +29,7 @@
 
 (defn- with-mesh [values f]
   (let [w (core/world)
-        signals (binding [core/*world* w] (mapv core/signal values))
+        signals (core/with-world w (mapv core/signal values))
         url (c/url (free-port))
         sid (random-uuid)
         hub (peer/server-peer S (http-kit/create-http-kit-handler! S url sid) sid c/mw)
