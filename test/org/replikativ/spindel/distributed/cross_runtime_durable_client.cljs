@@ -29,7 +29,7 @@
                     client (peer/client-peer S durable/client-id c/mw
                                              (durable/wire-middleware (:storage store)))
                     w (core/world)
-                    signal (binding [core/*world* w] (core/signal store))
+                    signal (core/with-world w (core/signal store))
                     nodes-ready (a/promise-chan)
                     updated (a/promise-chan)]
                 (try

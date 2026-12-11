@@ -1,7 +1,5 @@
 {:paths ["src"]
- :deps {org.replikativ/spindel
-        {:git/url "https://github.com/replikativ/spindel.git"
-         :git/sha "2339ef307eb0a7ebd833fa52870c9cd105369644"}
+ :deps {org.replikativ/spindel {:mvn/version "0.2.205"}
         org.replikativ/kabel {:mvn/version "0.3.139"}
         org.clojure/core.async {:mvn/version "1.9.865"}
         is.simm/distributed-scope {:mvn/version "0.1.11"

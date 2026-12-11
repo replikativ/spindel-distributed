@@ -23,7 +23,7 @@
         a (g/conj (open a-cfg) :a)
         b (g/conj (open b-cfg) :b)
         w (core/world)
-        [a-sig b-sig] (binding [core/*world* w] [(core/signal a) (core/signal b)])
+        [a-sig b-sig] (core/with-world w [(core/signal a) (core/signal b)])
         url (c/url (free-port))
         aid (random-uuid)
         a-peer (peer/server-peer S (http-kit/create-http-kit-handler! S url aid)

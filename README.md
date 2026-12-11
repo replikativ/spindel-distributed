@@ -16,11 +16,8 @@ use. For a sibling checkout you can use `{:local/root "../spindel-distributed"}`
          :git/sha "<commit-sha>"}}}
 ```
 
-This branch is qualified against the Spindel engine-v2 commit
-`2339ef307eb0a7ebd833fa52870c9cd105369644`. The dependency above supplies that
-engine pin. Consumers of a locally built distributed JAR must supply a
-compatible Spindel dependency themselves because the generated POM omits
-Git dependencies.
+Spindel Distributed depends on the published `org.replikativ/spindel` release
+`0.2.205`. The dependency is also listed in the POM when you build a JAR.
 
 ## Call a remote function
 
@@ -38,7 +35,7 @@ The vector in `spin-remote` specifies which arguments cross the connection.
   (spin-remote scope [x y] (+ x y)))
 
 (defn add-async! [world session callback]
-  (let [result (binding [sp/*world* world]
+  (let [result (sp/with-world world
                  (add [session :calculator] 20 22))]
     (sp/value-async result
                     (fn [value failed?]

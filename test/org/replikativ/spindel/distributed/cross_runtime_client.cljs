@@ -19,7 +19,7 @@
   (let [sessions (a/promise-chan)
         client (peer/client-peer S c/client-id (c/rpc-mw sessions))
         w (core/world)
-        signal (binding [core/*world* w] (core/signal #{}))
+        signal (core/with-world w (core/signal #{}))
         ready (a/promise-chan)
         values (c/when-value signal #(contains? % :jvm))
         confirmed (c/when-value signal #(contains? % :server-confirmed))
@@ -35,8 +35,8 @@
                   (dist/activate-session! session c/smoke-principal))
                 (dist/set-system-peer! client)
                 (let [scope (if fork? [id :fork] id)
-                      [reply] (a/alts! [(outcome (binding [core/*world* w] (c/calculate scope 41))) deadline])
-                      [[error failed?]] (a/alts! [(outcome (binding [core/*world* w] (c/calculate scope -1))) deadline])]
+                      [reply] (a/alts! [(outcome (core/with-world w (c/calculate scope 41))) deadline])
+                      [[error failed?]] (a/alts! [(outcome (core/with-world w (c/calculate scope -1))) deadline])]
                   (assert (= [[42 (if fork? :fork :root)] false] reply))
                   (assert (and failed? (= ::c/negative (:remote-type (ex-data error))))))
                 (c/sync-values! client signal false #(a/put! ready %))

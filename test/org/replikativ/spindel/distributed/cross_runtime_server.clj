@@ -13,7 +13,7 @@
 (defn -main [& [mode ready-file]]
   (let [w (core/world)
         fork? (= "fork" mode)
-        signal (binding [core/*world* w] (core/signal #{:jvm}))
+        signal (core/with-world w (core/signal #{:jvm}))
         _ (core/assoc-in-world! w [:kind] :root)
         child (when fork? (core/fork! w))
         url (c/url (free-port))

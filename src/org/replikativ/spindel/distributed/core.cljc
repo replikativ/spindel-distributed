@@ -236,9 +236,10 @@
         (if (not= port :default)
           (stopped-packet port deadline kind)
           (let [{:keys [principal arg-map]} ctx
-                h (binding [core/*world* world ds/*principal* principal
-                            *session* (select-keys ctx [:principal :peer-id :epoch])]
-                    (factory arg-map))]
+                h (core/with-world world
+                    (binding [ds/*principal* principal
+                              *session* (select-keys ctx [:principal :peer-id :epoch])]
+                      (factory arg-map)))]
             (try
               (let [reply (a/promise-chan)
                     withdraw (core/value-async h (fn [v err?] (packet! reply [v err?])))]

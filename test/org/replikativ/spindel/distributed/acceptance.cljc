@@ -234,7 +234,7 @@
         (core/release! handle)))))
 
 (defn- call! [w f & args]
-  (binding [core/*world* w] (settle! (observe! (apply f args)))))
+  (core/with-world w (settle! (observe! (apply f args)))))
 
 (defn- expect-error [type [value failed?]]
   (check (and failed? (= type (:type (ex-data value))))
@@ -268,7 +268,7 @@
         (check (= ::dist/hello (:type (take! out))) "hello before blocking dispatch")
         (a/>! in {:type ::dist/hello :peer-id server-id :epoch (random-uuid)})
         (let [session (dist/activate-session! (take! ready) client-principal)
-              task (binding [core/*world* w]
+              task (core/with-world w
                      (core/task (core/await-op (dist/remote-op session 'fixture/blocked {}))))]
           (try
             (take! (session-state session #(seq (:pending %))))
@@ -368,8 +368,8 @@
             (finally (swap! (:state session) update :pending dissoc rid))))
         (doseq [[mode stage] [[:auth-wait :authorizing] [:park :started]]]
           (let [id (random-uuid)
-                h (binding [core/*world* world] (query scope mode id nil))
-                task (binding [core/*world* world] (core/task (core/await h)))]
+                h (core/with-world world (query scope mode id nil))
+                task (core/with-world world (core/task (core/await h)))]
             (try
               (check (= [true false] (take! (call! world control scope id stage))) "call parked before withdrawal")
               (core/cancel-task! task)
@@ -418,8 +418,8 @@
       (try
         (take! (subscribe! side session 1))
         (take! (before-reconnect! side session) exercise-timeout-ms)
-        (let [read (binding [core/*world* world] (observe! (query scope :park read-id nil)))
-              write (binding [core/*world* world] (observe! (mutate scope mutation-id)))]
+        (let [read (core/with-world world (observe! (query scope :park read-id nil)))
+              write (core/with-world world (observe! (mutate scope mutation-id)))]
           (try
             (doseq [id [read-id mutation-id]]
               (check (= [true false] (take! (call! world control scope id :started))) "request started before disconnect"))
@@ -462,14 +462,14 @@
         (take! (event side [:replica 3]))
         (check (= [1 2 3] @(:updates side)) "replica received one update per version")
         (check (= [1 false] (take! (call! world control scope nil :mutations))) "lost mutation committed once")
-        (let [stale-test (binding [core/*world* world] (observe! (query scope :stale id nil)))]
+        (let [stale-test (core/with-world world (observe! (query scope :stale id nil)))]
           (try
             (take! (event side [:barrier :injected]))
             (check (nil? (a/poll! (:result stale-test))) "old epoch reply with new request id ignored")
             (check (= [true false] (take! (call! world control scope id :finish))) "release replacement call")
             (check (= [:fresh-result false] (take! (settle! stale-test))) "current epoch result won")
             (finally (core/release! (:handle stale-test)))))
-        (let [calls (binding [core/*world* world]
+        (let [calls (core/with-world world
                       (mapv #(observe! (query scope :echo nil %)) (range 32)))]
           (try
             (doseq [[i call] (map-indexed vector calls)]
