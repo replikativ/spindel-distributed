@@ -2,17 +2,17 @@
   (:require #?(:clj [clojure.core.async :as a]
                :cljs [cljs.core.async :as a :include-macros true])
             [org.replikativ.spindel.distributed.core :as dist]
-            [org.replikativ.spindel.v2.core :as v2 :include-macros true]
+            [org.replikativ.spindel.core :as core :include-macros true]
             #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [async deftest is]])))
 
 (defn- channel-packet [input]
-  (let [w (v2/world)
-        h (binding [v2/*world* w]
-            (v2/spin (v2/await-op (dist/channel-op input))))
+  (let [w (core/world)
+        h (binding [core/*world* w]
+            (core/spin (core/await-op (dist/channel-op input))))
         out (a/promise-chan)]
-    (v2/value-async h (fn [v error?] (a/put! out [v error?])))
-    {:packet out :stop #(do (v2/release! h) (v2/release-world! w))}))
+    (core/value-async h (fn [v error?] (a/put! out [v error?])))
+    {:packet out :stop #(do (core/release! h) (core/release-world! w))}))
 
 (defn- check-bridge [check-done]
   (a/go
@@ -30,7 +30,7 @@
               (finally (stop)))))
         (finally (check-done))))))
 
-(deftest channels-settle-v2-operations
+(deftest channels-settle-await-operations
   #?(:clj (let [done (promise)]
             (check-bridge #(deliver done true))
             (is (= true (deref done 15000 ::timeout))))

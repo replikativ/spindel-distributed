@@ -9,7 +9,7 @@
             [org.replikativ.spindel.distributed.cross-runtime-durable-common :as durable]
             [org.replikativ.spindel.distributed.integration-test :refer [await-port free-port]]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.core :as core]
             [superv.async :refer [S]]
             [yggdrasil.convergent.gset :as g]))
 
@@ -18,8 +18,8 @@
                           {:store-config {:backend :file :path durable/server-path :id (random-uuid)}}
                           {:sync? true})
                   (g/conj :alpha) (g/conj :beta))
-        w (v2/world)
-        signal (binding [v2/*world* w] (v2/signal store))
+        w (core/world)
+        signal (binding [core/*world* w] (core/signal store))
         url (c/url (free-port))
         id durable/server-id
         server (peer/server-peer S (http-kit/create-http-kit-handler! S url id)
@@ -39,6 +39,6 @@
         (ss/unexport-signal! server durable/value-topic signal)
         (ks/unregister-store! server durable/store-topic)
         (await-port (peer/stop server))
-        (v2/release! signal)
-        (v2/release-world! w)
+        (core/release! signal)
+        (core/release-world! w)
         (doseq [f (reverse (file-seq (io/file durable/server-path)))] (.delete f))))))

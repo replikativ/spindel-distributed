@@ -5,21 +5,21 @@
             [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2 :include-macros true]
+            [org.replikativ.spindel.core :as core :include-macros true]
             [superv.async :refer [S]]))
 
 (defn- outcome [h]
   (let [out (a/promise-chan)]
-    (v2/value-async h (fn [v err?]
-                        (v2/release! h)
-                        (a/put! out [v err?])))
+    (core/value-async h (fn [v err?]
+                          (core/release! h)
+                          (a/put! out [v err?])))
     out))
 
 (defn -main [url mode]
   (let [sessions (a/promise-chan)
         client (peer/client-peer S c/client-id (c/rpc-mw sessions))
-        w (v2/world)
-        signal (binding [v2/*world* w] (v2/signal #{}))
+        w (core/world)
+        signal (binding [core/*world* w] (core/signal #{}))
         ready (a/promise-chan)
         values (c/when-value signal #(contains? % :jvm))
         confirmed (c/when-value signal #(contains? % :server-confirmed))
@@ -35,8 +35,8 @@
                   (dist/activate-session! session c/smoke-principal))
                 (dist/set-system-peer! client)
                 (let [scope (if fork? [id :fork] id)
-                      [reply] (a/alts! [(outcome (binding [v2/*world* w] (c/calculate scope 41))) deadline])
-                      [[error failed?]] (a/alts! [(outcome (binding [v2/*world* w] (c/calculate scope -1))) deadline])]
+                      [reply] (a/alts! [(outcome (binding [core/*world* w] (c/calculate scope 41))) deadline])
+                      [[error failed?]] (a/alts! [(outcome (binding [core/*world* w] (c/calculate scope -1))) deadline])]
                   (assert (= [[42 (if fork? :fork :root)] false] reply))
                   (assert (and failed? (= ::c/negative (:remote-type (ex-data error))))))
                 (c/sync-values! client signal false #(a/put! ready %))
@@ -56,7 +56,7 @@
                 ((:stop confirmed))
                 (peer/disconnect! client)
                 (dist/set-system-peer! nil)
-                (v2/release! signal)
-                (v2/release-world! w)))]
+                (core/release! signal)
+                (core/release-world! w)))]
         (println (if (= result :ok) "CLIENT-OK" "CLIENT-FAILED"))
         (js/process.exit (if (= result :ok) 0 1))))))

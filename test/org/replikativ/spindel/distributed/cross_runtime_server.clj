@@ -7,15 +7,15 @@
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
             [org.replikativ.spindel.distributed.integration-test :refer [await-port free-port]]
             [org.replikativ.spindel.distributed.signal-sync :as ss]
-            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.core :as core]
             [superv.async :refer [S]]))
 
 (defn -main [& [mode ready-file]]
-  (let [w (v2/world)
+  (let [w (core/world)
         fork? (= "fork" mode)
-        signal (binding [v2/*world* w] (v2/signal #{:jvm}))
-        _ (v2/assoc-in-world! w [:kind] :root)
-        child (when fork? (v2/fork! w))
+        signal (binding [core/*world* w] (core/signal #{:jvm}))
+        _ (core/assoc-in-world! w [:kind] :root)
+        child (when fork? (core/fork! w))
         url (c/url (free-port))
         server (peer/server-peer S (http-kit/create-http-kit-handler! S url c/server-id)
                                  c/server-id (c/rpc-mw (a/chan (a/sliding-buffer 1))))
@@ -26,7 +26,7 @@
     (try
       (dist/register-world! :default w)
       (when child
-        (v2/assoc-in-world! child [:kind] :fork)
+        (core/assoc-in-world! child [:kind] :fork)
         (dist/register-world! :fork child))
       (a/sub bus-out ::remote/closed disconnected)
       (await-port (peer/start server))
@@ -45,6 +45,6 @@
         (await-port (peer/stop server))
         (dist/unregister-world! :default)
         (dist/unregister-world! :fork)
-        (v2/release! signal)
-        (when child (v2/release-world! child))
-        (v2/release-world! w)))))
+        (core/release! signal)
+        (when child (core/release-world! child))
+        (core/release-world! w)))))

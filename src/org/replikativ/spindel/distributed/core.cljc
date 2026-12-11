@@ -1,10 +1,10 @@
 (ns org.replikativ.spindel.distributed.core
-  "Authenticated Spindel v2 calls over a physical Kabel connection."
+  "Authenticated Spindel calls over a physical Kabel connection."
   (:require #?(:clj [clojure.core.async :as a]
                :cljs [cljs.core.async :as a :include-macros true])
             [is.simm.distributed-scope :as ds]
             [kabel.authorize :as authz]
-            [org.replikativ.spindel.v2.core :as v2 :include-macros true]
+            [org.replikativ.spindel.core :as core :include-macros true]
             [superv.async :as superv]))
 
 (defonce ^:private worlds (atom {}))
@@ -56,9 +56,9 @@
   []
   *session*)
 
-(v2/convey *timeout-ms*)
-(v2/convey *session*)
-(v2/convey ds/*principal*)
+(core/convey *timeout-ms*)
+(core/convey *session*)
+(core/convey ds/*principal*)
 
 (def ^:private max-timeout-ms 300000)
 
@@ -78,7 +78,7 @@
   [ch]
   (fn [resolve reject]
     (let [cancel (a/chan)]
-      (v2/on-cancel! #(a/close! cancel))
+      (core/on-cancel! #(a/close! cancel))
       (a/go
         (let [[value port] (a/alts! [cancel ch] :priority true)]
           (cond
@@ -90,7 +90,7 @@
 
 (defn register-remote-spin!
   "Register an endpoint factory (fn [args] task-handle) in the addressed world.
-   The factory creates one owned v2 task for each invocation."
+   The factory creates one owned task for each invocation."
   [fn-name factory]
   (swap! factories assoc fn-name factory)
   fn-name)
@@ -236,28 +236,28 @@
         (if (not= port :default)
           (stopped-packet port deadline kind)
           (let [{:keys [principal arg-map]} ctx
-                h (binding [v2/*world* world ds/*principal* principal
+                h (binding [core/*world* world ds/*principal* principal
                             *session* (select-keys ctx [:principal :peer-id :epoch])]
                     (factory arg-map))]
             (try
               (let [reply (a/promise-chan)
-                    withdraw (v2/value-async h (fn [v err?] (packet! reply [v err?])))]
+                    withdraw (core/value-async h (fn [v err?] (packet! reply [v err?])))]
                 (try
                   (let [[[v err?] port] (a/alts! [cancel closed deadline reply] :priority true)]
                     (cond
-                      (not= port reply) (do (v2/cancel-task! h)
+                      (not= port reply) (do (core/cancel-task! h)
                                             (stopped-packet port deadline kind))
                       err? (remote-error opts ctx v)
                       :else {:status :ok :value v}))
                   (finally (withdraw))))
               (catch #?(:clj Throwable :cljs :default) error
-                (v2/cancel-task! h)
+                (core/cancel-task! h)
                 (remote-error opts ctx error))
               (finally
                 (let [joined (a/promise-chan)]
-                  (v2/on-joined h #(a/close! joined))
+                  (core/on-joined h #(a/close! joined))
                   (a/<! joined)
-                  (v2/release! h)))))))
+                  (core/release! h)))))))
       (catch #?(:clj Throwable :cljs :default) error (remote-error opts ctx error)))))
 
 (defn- invocation-result
@@ -409,7 +409,7 @@
            reply (a/promise-chan)]
        (when-not (valid-timeout? ms)
          (throw (local-error ::invalid-timeout "Invalid RPC deadline" (assoc data :timeout-ms ms))))
-       (v2/on-cancel! #(a/close! cancel))
+       (core/on-cancel! #(a/close! cancel))
        (if-some [subject (when session (enqueue! session id reply))]
          (let [{:keys [closed out]} session
                deadline (a/timeout ms)

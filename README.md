@@ -1,152 +1,120 @@
 # Spindel Distributed
 
-`org.replikativ/spindel-distributed` provides peer RPC and Kabel pub/sub signal
-replication for Spindel engine v2. The module pins Spindel's `engine-v2` commit
-as a Git dependency until a v2 Maven release is available. The pin includes
-the ClojureScript `await-op` fix.
+Spindel Distributed adds authenticated peer RPC and Kabel pub/sub signal
+replication to [Spindel](https://github.com/replikativ/spindel). It runs on
+Clojure and ClojureScript.
 
-Use `{:local/root "../spindel-distributed"}` under
-`org.replikativ/spindel-distributed` in a sibling application's `deps.edn`.
-Until the pinned engine commit is reachable from the upstream repository,
-add `org.replikativ/spindel {:local/root "../spindel-v2-distributed"}` to that
-application's dependencies. See [Distributed RPC and signal sync](docs/distributed.md)
-for setup and the v1 migration.
+## Install
 
-## API
-
-Compose `dist/middleware` after trusted authentication in Kabel's inbound
-pipeline and before Kabel pub/sub. Set `:principal-fn :kabel/principal` to
-read the principal stamped by Kabel's JWT validation. The hook can instead
-read a different trusted identity from the transport. By default, inbound
-calls are anonymous. Configure
-`:authorize` as a function of `{:op :invoke :principal p :world-id w
-:fn-name f :arg-map args :peer-id peer-id :epoch epoch}` that returns a boolean
-or channel. The receiver runs the body only after authentication and
-authorization pass.
-
-The middleware's `:on-session` callback receives one handle per connection.
-After the remote accepts your identity, call
-`(dist/activate-session! session authenticated-principal)`. The handle and
-authentication acknowledgement can arrive in either order. Associate them
-with the same socket. Set the local Kabel peer with `dist/set-system-peer!`
-to address calls by remote peer ID. You can also pass an activated session
-directly. Use `dist/stop-session!` on the outgoing handle when replacing the
-peer or logging out. This idempotent call returns a channel that closes when
-this side's RPC handlers have drained. Socket closure starts the same
-retirement. Watch the handle's `:closed` channel for the start of retirement
-and use `:local-epoch` to tag connection-scoped state. Reauthenticate and
-activate on the replacement socket.
-
-Use `dist/register-world!` to make an application world addressable. A scope
-can be the peer ID, the session or `[peer-or-session world-id]`. A bare scope
-selects `:default`. Inside `defn-spin-remote`, `spin-remote` captures its listed
-arguments. The receiver binds the verified principal for
-`is.simm.distributed-scope/current-principal`. `dist/current-session` also
-provides the caller's peer ID and epoch.
+Add the library as a Git dependency in your application's `deps.edn`. Replace
+`<commit-sha>` with the full commit SHA of the distributed version you want to
+use. For a sibling checkout you can use `{:local/root "../spindel-distributed"}`.
 
 ```clojure
-(defn-spin-remote find-feed [scope]
-  ^:read-only
-  (spin-remote scope []
-    (feed-for (ds/current-principal))))
+{:deps {org.replikativ/spindel-distributed
+        {:git/url "https://github.com/replikativ/spindel-distributed.git"
+         :git/sha "<commit-sha>"}}}
 ```
 
-The calling function returns a v2 computation. Await it with `v2/await` in
-a body or `v2/value-async` on the host and release the handle with
-`v2/release!`. Successful nil invokes the host callback with `nil` and
-`false`. Failure invokes it with an exception and `true`. Exception
-`:type` values are qualified by `org.replikativ.spindel.distributed.core`.
+This branch is qualified against the Spindel engine-v2 commit
+`2339ef307eb0a7ebd833fa52870c9cd105369644`. The dependency above supplies that
+engine pin. Consumers of a locally built distributed JAR must supply a
+compatible Spindel dependency themselves because the generated POM omits
+Git dependencies.
+
+## Call a remote function
+
+Define the endpoint in a namespace loaded by the caller and the serving peer.
+The vector in `spin-remote` specifies which arguments cross the connection.
+
+```clojure
+(ns example.rpc
+  (:require [org.replikativ.spindel.core :as sp :include-macros true]
+            [org.replikativ.spindel.distributed.macros
+             :refer [defn-spin-remote] :include-macros true]))
+
+(defn-spin-remote add [scope x y]
+  ^:read-only
+  (spin-remote scope [x y] (+ x y)))
+
+(defn add-async! [world session callback]
+  (let [result (binding [sp/*world* world]
+                 (add [session :calculator] 20 22))]
+    (sp/value-async result
+                    (fn [value failed?]
+                      (try
+                        (callback value failed?)
+                        (finally
+                          (sp/release! result)))))))
+```
+
+On the serving peer, register the world as `:calculator` with
+`dist/register-world!`. On the caller, pass an activated session to
+`add-async!`. The callback receives `42` and `false` on success or an exception
+and `true` on failure. A successful nil result also passes `false`. Inside a
+Spindel body, call the same endpoint and use `sp/await` on the resulting spin.
+
+Here and below, `dist` is `org.replikativ.spindel.distributed.core`. A scope can
+also be a remote peer ID when a local Kabel peer has been set with
+`dist/set-system-peer!`. A bare peer ID or session selects the `:default` world.
+
+### Set up the connection
+
+1. In Kabel's inbound pipeline, run trusted authentication before
+   `dist/middleware` and RPC middleware before pub/sub. Set
+   `:principal-fn :kabel/principal` to read the identity stamped by Kabel's JWT
+   validator. Without a trusted principal hook, incoming calls are anonymous.
+2. Configure `:authorize` to return a boolean or channel for the invocation
+   context. It receives `:op`, `:principal`, `:world-id`, `:fn-name`, `:arg-map`,
+   `:peer-id` and `:epoch`. The endpoint can read the verified caller via
+   `is.simm.distributed-scope/current-principal` and the peer ID and epoch via
+   `dist/current-session`.
+3. Match the `:on-session` handle and remote authentication acknowledgement to
+   the same socket. They can arrive in either order. Once both arrive, call
+   `(dist/activate-session! session authenticated-principal)`. Authenticate and
+   activate again for each replacement socket.
+4. On logout or replacement, use `dist/stop-session!` on the outgoing handle.
+   The operation is idempotent and returns a channel that closes after local
+   RPC handlers drain. The session's `:closed` channel signals the start of
+   retirement. Drain serving sessions before unregistering and releasing their
+   world.
+
+### Handle deadlines, cancellation and errors
+
+RPC defaults to a mutation with a 30-second deadline. Mark reads with
+`^:read-only` and bind `dist/*timeout-ms*` while creating the spin to override the
+deadline (1–300,000 ms). Each call is dispatched at most once. If the receiver
+may have committed a mutation, reconcile against authoritative state using
+your application's operation ID.
+
+Host wait withdrawal can prevent pending dispatch or send cancellation on
+the original socket. The receiver cancels and joins its task before releasing
+the handle, so the caller can settle while remote cleanup is still running.
+Application operations that must explicitly stop a Run need their own
+authorized RPC.
+
+Inspect the exception's `:type` in `ex-data`. These keywords are in the
+`org.replikativ.spindel.distributed.core` namespace.
 
 | Type | Meaning |
 | --- | --- |
-| `::authentication-required` | The socket has no authenticated caller or outbound activation is pending. |
-| `::wrong-principal` | The asserted subject differs from the receiver's verified subject. |
+| `::missing-peer` | Peer-ID routing requires a configured local Kabel peer. |
+| `::authentication-required` | The caller is unauthenticated or outbound activation is pending. |
+| `::wrong-principal` | The asserted subject differs from the verified subject. |
 | `::not-authorized` | Application policy denied the endpoint or arguments. |
 | `::unknown-world` | The authorized request named an unregistered world. |
-| `::remote-error` | The remote task failed. See optional `:remote-type` and application-sanitized `:data`. |
+| `::remote-error` | The remote task failed. An application `:encode-error` hook can supply sanitized details. |
 | `::disconnected` | Dispatch was unavailable or the connection closed during a read. |
 | `::timeout` | The deadline elapsed before dispatch or while awaiting a read. |
-| `::commit-unknown` | A mutation may have reached the receiver. Reconcile against authoritative state using the application operation ID. The `:cause` distinguishes disconnect and timeout. |
+| `::commit-unknown` | The mutation may have reached the receiver. Inspect `:cause` for disconnect or timeout and reconcile before retrying. |
 
-RPC defaults to mutation and a 30-second deadline. Bind `dist/*timeout-ms*`
-when creating the computation to override it, within 1–300,000 milliseconds.
-Annotate read-only blocks with `^:read-only`. The module dispatches each call
-at most once. Reconciling an uncertain mutation is the caller's responsibility.
+## Replicate a signal
 
-Caller withdrawal prevents pending dispatch or sends a cancellation on the
-original connection. The local await can settle while the receiver's task
-is still retiring. The receiver cancels and joins its RPC task before
-dropping the handle. Stop application Runs through a separate authorized
-mutation with a room and Run ID.
+Use `org.replikativ.spindel.distributed.signal-sync` to export a signal with
+`export-signal!` on the owner. For a receive-only replica that survives
+reconnect, reuse its signal and call `subscribe-session-signal!` after each
+authenticated activation. The library reserves one subscription per topic per
+connection. Use `:on-handshake-complete` to mark the new replica ready.
 
-For receive-only signal sync, reuse your replica and call
-`signal-sync/subscribe-session-signal!` after each authenticated activation.
-It reserves one subscription per topic per connection, and
-`:on-handshake-complete` signals replica readiness. Use
-`export-signal!` and `unexport-signal!` on the owner. See
-[Distributed RPC and signal sync](docs/distributed.md) for bidirectional sync.
-
-### Simmis integration
-
-- Register and unregister the v2 server world with
-  `dist/register-world!` and `dist/unregister-world!`. Release it after
-  draining the sessions that serve it.
-- Compose Kabel JWT validation and `dist/middleware` in `runtimes/web.clj`.
-  Compose Kabel's generic remote middleware alongside it when serving other
-  registered endpoints. Adapt `access/authorize-remote` to the `:authorize`
-  context map. Preserve
-  per-room and per-Run authorization in `cancel-room-run!`. Adapt the
-  `rpc-errors` sanitizer via `:encode-error`, which returns a wire-safe
-  `{:message ... :remote-type ... :data ...}` map.
-- In the desktop connection owner, associate `:on-session` and Kabel's
-  auth result with the physical socket epoch. Call `dist/activate-session!`
-  and `dist/set-system-peer!` after auth. Stop the outgoing handle with
-  `dist/stop-session!` on replacement or logout and clear the system peer
-  on shutdown.
-- Resume receive-only signals with `subscribe-session-signal!`. Associate
-  replica readiness with the matching handshake callback in the connection
-  owner before exposing replicas from the new epoch.
-- Use `v2/value-async` at host call sites. Interpret `:type` in `ex-data` for
-  reauthentication, denial and reconciliation. Keep the generated
-  `defn-spin-remote` endpoint names and mark reads with `^:read-only`.
-
-## Checks
-
-To run these checks against the unpublished commit, point Git at the
-sibling worktree from a shell in this repository. This uses a separate
-Git dependency cache.
-
-```sh
-export GITLIBS="$PWD/.internal/distributed/gitlibs"
-export GIT_CONFIG_COUNT=1
-export GIT_CONFIG_KEY_0="url.file://$(cd ../spindel-v2-distributed && pwd).insteadOf"
-export GIT_CONFIG_VALUE_0=https://github.com/replikativ/spindel.git
-```
-
-```sh
-npm ci
-clojure -M:format
-clojure -X:test
-test/scripts/acceptance.sh jvm
-test/scripts/acceptance.sh node
-CHROMIUM=google-chrome test/scripts/acceptance.sh browser
-clojure -M:cljs -m shadow.cljs.devtools.cli compile test
-node target/test.js
-test/scripts/cross-runtime.sh
-test/scripts/cross-runtime-fork.sh
-test/scripts/cross-runtime-durable.sh
-clojure -T:build jar
-```
-
-The acceptance scripts exercise the same bidirectional contract on JVM,
-Node and headless Chromium. Use Node 24 for the Node and browser drivers.
-Acceptance logs are under `.internal/auth/`.
-
-The smoke scripts compile a Node client and then start a JVM server
-on a loopback port. They keep the build, server and client logs under
-`.internal/distributed/`. Set `SPINDEL_JVM_RUNNER` to use a runner that accepts
-a slot label, wall-clock limit and Clojure CLI arguments. Set
-`SPINDEL_SKIP_CLIENT_BUILD=1` to run a client already compiled by Shadow CLJS.
-
-The legacy workspace reflection, peer sync and inspector live under
-[`archive/`](archive). That directory is outside the library and test classpaths.
+The [distributed guide](docs/distributed.md) covers bidirectional sync,
+migration from the bundled module, Simmis integration and the test commands.
