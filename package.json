@@ -1,6 +1,7 @@
 {
   "private": true,
   "dependencies": {
+    "@replikativ/zstd": "0.1.3",
     "buffer": "4.9.2",
     "websocket": "^1.0.34"
   }

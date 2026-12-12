@@ -1,7 +1,7 @@
 # Spindel Distributed
 
-Spindel Distributed adds authenticated peer RPC and Kabel pub/sub signal
-replication to [Spindel](https://github.com/replikativ/spindel). It runs on
+Spindel Distributed adds authenticated peer RPC, signal replication and
+optional durable stream replication to [Spindel](https://github.com/replikativ/spindel). It runs on
 Clojure and ClojureScript.
 
 ## Install
@@ -17,7 +17,7 @@ use. For a sibling checkout you can use `{:local/root "../spindel-distributed"}`
 ```
 
 Spindel Distributed depends on the published `org.replikativ/spindel` release
-`0.2.205`. The dependency is also listed in the POM when you build a JAR.
+`0.2.212`. The dependency is also listed in the POM when you build a JAR.
 
 ## Call a remote function
 
@@ -112,6 +112,24 @@ Use `org.replikativ.spindel.distributed.signal-sync` to export a signal with
 reconnect, reuse its signal and call `subscribe-session-signal!` after each
 authenticated activation. The library reserves one subscription per topic per
 connection. Use `:on-handshake-complete` to mark the new replica ready.
+
+## Read a persistent stream
+
+Use bounded RPC pages for a room timeline, or keep a full Konserve replica
+to read offline. The optional adapter lives in
+`org.replikativ.spindel.distributed.stream-sync`. Add these entries to the
+application's dependencies alongside Spindel Distributed.
+
+```clojure
+org.replikativ/spindel-streams
+{:git/url "https://github.com/replikativ/spindel-streams.git"
+ :git/sha "b0ef26f2798399fbe8bc6a8e0b19f73b1924313d"}
+org.replikativ/konserve-sync {:mvn/version "0.1.43"}
+```
+
+In this checkout the `:streams` alias supplies these dependencies.
+See [Durable streams](docs/distributed.md#durable-streams) for authorization,
+live reads, checkpoint recovery and the browser demo.
 
 The [distributed guide](docs/distributed.md) covers bidirectional sync,
 migration from the bundled module, Simmis integration and the test commands.
