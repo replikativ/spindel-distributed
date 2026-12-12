@@ -1,14 +1,19 @@
 # Spindel Distributed
 
+[![Clojars Project](https://img.shields.io/clojars/v/org.replikativ/spindel-distributed.svg)](https://clojars.org/org.replikativ/spindel-distributed)
+[![CircleCI](https://circleci.com/gh/replikativ/spindel-distributed.svg?style=shield)](https://circleci.com/gh/replikativ/spindel-distributed)
+[![Slack](https://img.shields.io/badge/slack-join_chat-brightgreen.svg)](https://clojurians.slack.com/archives/CB7GJAN0L)
+
 Spindel Distributed adds authenticated peer RPC, signal replication and
 optional durable stream replication to [Spindel](https://github.com/replikativ/spindel). It runs on
 Clojure and ClojureScript.
 
 ## Install
 
-Add the library as a Git dependency in your application's `deps.edn`. Replace
-`<commit-sha>` with the full commit SHA of the distributed version you want to
-use. For a sibling checkout you can use `{:local/root "../spindel-distributed"}`.
+Add [Spindel Distributed from Clojars](https://clojars.org/org.replikativ/spindel-distributed)
+to `deps.edn`, or use `org.replikativ/spindel-distributed {:local/root "../spindel-distributed"}`
+for a sibling checkout. To pin a Git revision instead, replace
+`<commit-sha>` with its full commit SHA.
 
 ```clojure
 {:deps {org.replikativ/spindel-distributed
