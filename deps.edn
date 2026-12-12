@@ -6,9 +6,7 @@
                                    :exclusions [io.replikativ/kabel io.replikativ/hasch]}}
  :aliases
  {:streams {:extra-paths ["dev"]
-            :extra-deps {org.replikativ/spindel-streams
-                         {:git/url "https://github.com/replikativ/spindel-streams.git"
-                          :git/sha "c36b9f6f4ab9ccc5c126762c7bf33f3319e1c44c"}
+            :extra-deps {org.replikativ/spindel-streams {:mvn/version "0.1.4"}
                          org.replikativ/konserve-sync {:mvn/version "0.1.43"}}}
   :test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner

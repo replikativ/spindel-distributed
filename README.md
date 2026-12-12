@@ -121,9 +121,7 @@ to read offline. The optional adapter lives in
 application's dependencies alongside Spindel Distributed.
 
 ```clojure
-org.replikativ/spindel-streams
-{:git/url "https://github.com/replikativ/spindel-streams.git"
- :git/sha "c36b9f6f4ab9ccc5c126762c7bf33f3319e1c44c"}
+org.replikativ/spindel-streams {:mvn/version "0.1.4"}
 org.replikativ/konserve-sync {:mvn/version "0.1.43"}
 ```
 
