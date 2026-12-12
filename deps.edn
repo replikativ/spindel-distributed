@@ -8,7 +8,7 @@
  {:streams {:extra-paths ["dev"]
             :extra-deps {org.replikativ/spindel-streams
                          {:git/url "https://github.com/replikativ/spindel-streams.git"
-                          :git/sha "b0ef26f2798399fbe8bc6a8e0b19f73b1924313d"}
+                          :git/sha "c36b9f6f4ab9ccc5c126762c7bf33f3319e1c44c"}
                          org.replikativ/konserve-sync {:mvn/version "0.1.43"}}}
   :test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
@@ -35,5 +35,10 @@
                       metosin/jsonista {:mvn/version "1.0.0"}
                       org.replikativ/geheimnis {:mvn/version "0.2.40"}
                       org.replikativ/konserve-sync {:mvn/version "0.1.43"}}}
-  :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.5"}}
+  :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.5"}
+                 slipset/deps-deploy {:mvn/version "0.2.2"}
+                 io.github.borkdude/gh-release-artifact {:git/sha "b946558225a7839f6a0f644834e838e190dc2262"}
+                 babashka/babashka.curl {:mvn/version "0.1.2"}
+                 babashka/fs {:mvn/version "0.3.17"}
+                 cheshire/cheshire {:mvn/version "5.11.0"}}
           :ns-default build}}}

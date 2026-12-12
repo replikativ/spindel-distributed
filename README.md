@@ -123,7 +123,7 @@ application's dependencies alongside Spindel Distributed.
 ```clojure
 org.replikativ/spindel-streams
 {:git/url "https://github.com/replikativ/spindel-streams.git"
- :git/sha "b0ef26f2798399fbe8bc6a8e0b19f73b1924313d"}
+ :git/sha "c36b9f6f4ab9ccc5c126762c7bf33f3319e1c44c"}
 org.replikativ/konserve-sync {:mvn/version "0.1.43"}
 ```
 
@@ -137,6 +137,6 @@ migration from the bundled module, Simmis integration and the test commands.
 ## Build and release
 
 With Java 25, Clojure CLI, Node 24 and Chrome installed, run `npm ci`,
-`test/scripts/verify.sh` and `clojure -T:build jar`. GitHub Actions runs
-these checks on pull requests and main. A version tag such as `v0.1.0`
-also publishes the tested JAR to GitHub Releases.
+`test/scripts/verify.sh` and `clojure -T:build jar`. CircleCI runs the checks on branches. Successful builds on
+`main` deploy `org.replikativ/spindel-distributed` to Clojars, then publish
+the JAR on GitHub Releases. Version `0.1.N` uses the Git revision count for N.
