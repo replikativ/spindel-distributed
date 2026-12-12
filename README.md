@@ -10,10 +10,9 @@ Clojure and ClojureScript.
 
 ## Install
 
-Add [Spindel Distributed from Clojars](https://clojars.org/org.replikativ/spindel-distributed)
-to `deps.edn`, or use `org.replikativ/spindel-distributed {:local/root "../spindel-distributed"}`
-for a sibling checkout. To pin a Git revision instead, replace
-`<commit-sha>` with its full commit SHA.
+Add `org.replikativ/spindel-distributed` to `deps.edn` using the version
+shown on [Clojars](https://clojars.org/org.replikativ/spindel-distributed).
+To try an unreleased change, pin its full commit SHA instead.
 
 ```clojure
 {:deps {org.replikativ/spindel-distributed
