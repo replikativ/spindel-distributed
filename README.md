@@ -133,3 +133,10 @@ live reads, checkpoint recovery and the browser demo.
 
 The [distributed guide](docs/distributed.md) covers bidirectional sync,
 migration from the bundled module, Simmis integration and the test commands.
+
+## Build and release
+
+With Java 25, Clojure CLI, Node 24 and Chrome installed, run `npm ci`,
+`test/scripts/verify.sh` and `clojure -T:build jar`. GitHub Actions runs
+these checks on pull requests and main. A version tag such as `v0.1.0`
+also publishes the tested JAR to GitHub Releases.

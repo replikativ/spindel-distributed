@@ -12,16 +12,7 @@ jobs:
           node-version: '24.15.0'
       - run: npm ci --no-audit --no-fund
       - browser-tools/install_chrome
-      - run: clojure -J-Xmx1g -M:format
-      - run: clojure -J-Xmx1g -X:test
-      - run: test/scripts/acceptance.sh node
-      - run: test/scripts/acceptance.sh browser
-      - run: clojure -J-Xmx1g -M:cljs -m shadow.cljs.devtools.cli release ci
-      - run: node out/ci-tests.js
-      - run: test/scripts/cross-runtime.sh
-      - run: test/scripts/cross-runtime-fork.sh
-      - run: test/scripts/cross-runtime-durable.sh
-      - run: test/scripts/cross-runtime.sh streams
+      - run: test/scripts/verify.sh
       - run: clojure -J-Xmx1g -T:build jar
 workflows:
   verify:
