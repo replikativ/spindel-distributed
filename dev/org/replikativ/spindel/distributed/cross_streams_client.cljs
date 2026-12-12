@@ -2,7 +2,8 @@
   (:require [cljs.core.async :as a :include-macros true]
             [kabel.peer :as peer]
             [kabel.remote :as remote]
-            [konserve.node-filestore :as fs]
+            [konserve.core :as k]
+            [konserve.node-filestore]
             [org.replikativ.spindel.core :as sp :include-macros true]
             [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
@@ -24,9 +25,14 @@
         start (if (= mode "resume") 80 0)
         end (+ start 80)
         path (aget (.-env js/process) "SPINDEL_DURABLE_STORE_DIR")
-        open-store #(fs/connect-fs-store (str path "/" %) :opts {:sync? true})
-        checkpoints (open-store "checkpoints")
-        store (open-store "replica")
+        opts {:sync? true}
+        open-store (if (pos? start) k/connect-store k/create-store)
+        checkpoint-config {:backend :file :path (str path "/checkpoints")
+                           :id #uuid "e193c21d-d1ac-423f-8c60-4e7b9f063dc6"}
+        replica-config {:backend :file :path (str path "/replica")
+                        :id #uuid "45bff28d-d9e7-40bf-a332-9d723b41aa31"}
+        checkpoints (open-store checkpoint-config opts)
+        store (open-store replica-config opts)
         local (log/replica store)]
     (a/go
       (let [result
@@ -66,6 +72,8 @@
               (catch :default e (js/console.error e) :failed)
               (finally
                 (peer/disconnect! client)
-                (sp/release-world! w)))]
+                (sp/release-world! w)
+                (k/release-store replica-config store opts)
+                (k/release-store checkpoint-config checkpoints opts)))]
         (println (if (= result :ok) "CLIENT-OK" "CLIENT-FAILED") start end)
         (js/process.exit (if (= result :ok) 0 1))))))

@@ -43,11 +43,17 @@ existing source without doing blocking I/O. The adapter offloads storage
 reads and returns at most 256 records per page.
 
 ```clojure
-(require '[konserve.filestore :as fs]
+(require '[konserve.core :as k]
          '[org.replikativ.spindel.streams :as log]
          '[org.replikativ.spindel.distributed.stream-sync :as net])
 
-(def events (log/open! (fs/connect-fs-store "events" :opts {:sync? true})))
+(def config {:backend :file :path "events"
+             :id #uuid "86878b53-79ac-484e-82f1-923c65c0cd3d"})
+(def opts {:sync? true})
+(def store (if (k/store-exists? config opts)
+             (k/connect-store config opts)
+             (k/create-store config opts)))
+(def events (log/open! store))
 (log/append-batch! events [:created :edited])
 (net/register-reader! 'rooms/read {:town-square events})
 ```
@@ -57,6 +63,8 @@ Register the world and install the usual RPC middleware first. Authorize
 world and `:topic` in `:arg-map`. The example map is shared across worlds.
 For isolated worlds supply a lookup function that selects a source for
 the current world. Keep the writer outside speculative forks.
+On shutdown, stop serving requests and call
+`(k/release-store config store opts)` after outstanding reads finish.
 
 On the receiver, use an activated `session` and a client world `w`.
 The head fixes the exclusive end offset for this read. The sequence

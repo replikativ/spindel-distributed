@@ -3,7 +3,7 @@
             [kabel.http-kit :as http-kit]
             [kabel.peer :as peer]
             [kabel.remote :as remote]
-            [konserve.filestore :as fs]
+            [konserve.core :as k]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.distributed.cross-runtime-common :as c]
@@ -14,7 +14,13 @@
 
 (defn -main [_ ready-file]
   (let [dir (System/getenv "SPINDEL_DURABLE_STORE_DIR")
-        source (log/open! (fs/connect-fs-store (str dir "/origin") :opts {:sync? true}))
+        config {:backend :file :path (str dir "/origin")
+                :id #uuid "86878b53-79ac-484e-82f1-923c65c0cd3d"}
+        opts {:sync? true}
+        store (if (k/store-exists? config opts)
+                (k/connect-store config opts)
+                (k/create-store config opts))
+        source (log/open! store)
         start (:end (log/snapshot source))
         w (sp/world)
         url (c/url (free-port))
@@ -41,4 +47,5 @@
         (a/unsub out ::remote/closed closed)
         (await-port (peer/stop server))
         (dist/unregister-world! :default)
-        (sp/release-world! w)))))
+        (sp/release-world! w)
+        (k/release-store config store opts)))))
