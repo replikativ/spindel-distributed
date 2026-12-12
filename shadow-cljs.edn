@@ -22,6 +22,11 @@
   :cross-runtime-fork-client {:target :node-script
                               :output-to "target/cross-runtime-fork-client.js"
                               :main org.replikativ.spindel.distributed.cross-runtime-client/-main}
+  :stream-browser {:target :browser :output-dir "dev/public/js" :asset-path "/js"
+                   :modules {:main {:init-fn stream-browser/main}}}
+  :cross-streams-client {:target :node-script
+                         :output-to "target/cross-streams-client.js"
+                         :main org.replikativ.spindel.distributed.cross-streams-client/-main}
   :cross-runtime-durable-client {:target :node-script
                                  :output-to "target/cross-runtime-durable-client.js"
                                  :main org.replikativ.spindel.distributed.cross-runtime-durable-client/-main}}}

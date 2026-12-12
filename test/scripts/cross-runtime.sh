@@ -7,6 +7,7 @@ mode=${1:-rpc}
 case "$mode" in
   rpc) alias=cross-server; build=cross-runtime-client ;;
   fork) alias=cross-fork-server; build=cross-runtime-fork-client ;;
+  streams) alias=streams:cross-streams-server; build=cross-streams-client ;;
   durable) alias=cross-durable-server; build=cross-runtime-durable-client ;;
   *) echo "Unknown cross-runtime mode $mode" >&2; exit 2 ;;
 esac
@@ -26,7 +27,9 @@ out=$(mktemp -d ".internal/distributed/$mode.XXXXXX")
 echo "Cross-runtime logs at $out"
 export SPINDEL_DURABLE_STORE_DIR="$PWD/$out"
 if [[ ${SPINDEL_SKIP_CLIENT_BUILD:-} != 1 ]]; then
-  run_jvm "distributed-$mode-build" 600s -M:cljs -m shadow.cljs.devtools.cli compile "$build" >"$out/compile.log" 2>&1
+  compiler=cljs
+  if [[ $mode == streams ]]; then compiler=streams:cljs; fi
+  run_jvm "distributed-$mode-build" 600s -M:"$compiler" -m shadow.cljs.devtools.cli compile "$build" >"$out/compile.log" 2>&1
 fi
 
 fifo=$out/ready
@@ -42,10 +45,19 @@ cleanup() {
 trap cleanup EXIT
 args=(-M:test:"$alias")
 if [[ $mode != fork ]]; then args+=("$mode"); fi
-run_jvm "distributed-$mode-server" 240s "${args[@]}" "$fifo" >"$out/server.log" 2>&1 &
-server_pid=$!
-url=$(timeout 180s head -n 1 "$fifo")
-timeout 35s node "target/$build.js" "$url" "$mode" >"$out/client.log" 2>&1
-wait "$server_pid"
-server_pid=
-cat "$out/server.log" "$out/client.log"
+run_round() {
+  local phase=$1
+  run_jvm "distributed-$mode-server" 240s "${args[@]}" "$fifo" >"$out/$phase-server.log" 2>&1 &
+  server_pid=$!
+  local url
+  url=$(timeout 180s head -n 1 "$fifo")
+  timeout 35s node "target/$build.js" "$url" "$phase" >"$out/$phase-client.log" 2>&1
+  wait "$server_pid"
+  server_pid=
+  cat "$out/$phase-server.log" "$out/$phase-client.log"
+}
+run_round "$mode"
+if [[ $mode == streams ]]; then
+  # Both processes restart. The JVM appends another batch before reconnect.
+  run_round resume
+fi

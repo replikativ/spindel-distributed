@@ -1,14 +1,18 @@
 # Spindel Distributed
 
-Spindel Distributed adds authenticated peer RPC and Kabel pub/sub signal
-replication to [Spindel](https://github.com/replikativ/spindel). It runs on
+[![Clojars Project](https://img.shields.io/clojars/v/org.replikativ/spindel-distributed.svg)](https://clojars.org/org.replikativ/spindel-distributed)
+[![CircleCI](https://circleci.com/gh/replikativ/spindel-distributed.svg?style=shield)](https://circleci.com/gh/replikativ/spindel-distributed)
+[![Slack](https://img.shields.io/badge/slack-join_chat-brightgreen.svg)](https://clojurians.slack.com/archives/CB7GJAN0L)
+
+Spindel Distributed adds authenticated peer RPC, signal replication and
+optional durable stream replication to [Spindel](https://github.com/replikativ/spindel). It runs on
 Clojure and ClojureScript.
 
 ## Install
 
-Add the library as a Git dependency in your application's `deps.edn`. Replace
-`<commit-sha>` with the full commit SHA of the distributed version you want to
-use. For a sibling checkout you can use `{:local/root "../spindel-distributed"}`.
+Add `org.replikativ/spindel-distributed` to `deps.edn` using the version
+shown on [Clojars](https://clojars.org/org.replikativ/spindel-distributed).
+To try an unreleased change, pin its full commit SHA instead.
 
 ```clojure
 {:deps {org.replikativ/spindel-distributed
@@ -17,7 +21,7 @@ use. For a sibling checkout you can use `{:local/root "../spindel-distributed"}`
 ```
 
 Spindel Distributed depends on the published `org.replikativ/spindel` release
-`0.2.205`. The dependency is also listed in the POM when you build a JAR.
+`0.2.212`. The dependency is also listed in the POM when you build a JAR.
 
 ## Call a remote function
 
@@ -113,5 +117,28 @@ reconnect, reuse its signal and call `subscribe-session-signal!` after each
 authenticated activation. The library reserves one subscription per topic per
 connection. Use `:on-handshake-complete` to mark the new replica ready.
 
+## Read a persistent stream
+
+Use bounded RPC pages for a room timeline, or keep a full Konserve replica
+to read offline. The optional adapter lives in
+`org.replikativ.spindel.distributed.stream-sync`. Add these entries to the
+application's dependencies alongside Spindel Distributed.
+
+```clojure
+org.replikativ/spindel-streams {:mvn/version "0.1.4"}
+org.replikativ/konserve-sync {:mvn/version "0.1.43"}
+```
+
+In this checkout the `:streams` alias supplies these dependencies.
+See [Durable streams](docs/distributed.md#durable-streams) for authorization,
+live reads, checkpoint recovery and the browser demo.
+
 The [distributed guide](docs/distributed.md) covers bidirectional sync,
 migration from the bundled module, Simmis integration and the test commands.
+
+## Build and release
+
+With Java 25, Clojure CLI, Node 24 and Chrome installed, run `npm ci`,
+`test/scripts/verify.sh` and `clojure -T:build jar`. CircleCI runs the checks on branches. Successful builds on
+`main` deploy `org.replikativ/spindel-distributed` to Clojars, then publish
+the JAR on GitHub Releases. Version `0.1.N` uses the Git revision count for N.

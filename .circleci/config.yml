@@ -7,22 +7,34 @@ jobs:
   test:
     executor: tools/clojurecli
     steps:
-      - checkout
+      - attach_workspace:
+          at: /home/circleci
       - node/install:
           node-version: '24.15.0'
       - run: npm ci --no-audit --no-fund
       - browser-tools/install_chrome
-      - run: clojure -J-Xmx1g -M:format
-      - run: clojure -J-Xmx1g -X:test
-      - run: test/scripts/acceptance.sh node
-      - run: test/scripts/acceptance.sh browser
-      - run: clojure -J-Xmx1g -M:cljs -m shadow.cljs.devtools.cli release ci
-      - run: node out/ci-tests.js
-      - run: test/scripts/cross-runtime.sh
-      - run: test/scripts/cross-runtime-fork.sh
-      - run: test/scripts/cross-runtime-durable.sh
-      - run: clojure -J-Xmx1g -T:build jar
+      - run: test/scripts/verify.sh
 workflows:
-  verify:
+  build-test-and-deploy:
     jobs:
-      - test
+      - tools/setup:
+          context: docker-deploy
+          setup_cljs: true
+      - tools/build:
+          context: docker-deploy
+          requires: [tools/setup]
+      - test:
+          context: docker-deploy
+          requires: [tools/build]
+      - tools/deploy:
+          context: [clojars-deploy, docker-deploy]
+          filters:
+            branches:
+              only: main
+          requires: [test]
+      - tools/release:
+          context: [github-token, docker-deploy]
+          filters:
+            branches:
+              only: main
+          requires: [tools/deploy]

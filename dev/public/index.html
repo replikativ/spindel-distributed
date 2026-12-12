@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>Spindel · Live replica</title>
+<style>
+body{background:#f5f3ec;color:#103931;font:17px/1.5 system-ui;margin:10vh auto;padding:0 6vw;max-width:670px}
+h1{font-size:clamp(2rem,7vw,4rem);letter-spacing:-.06em;margin:1rem 0}
+small{letter-spacing:.15em}section{display:flex;gap:1rem;margin:2rem 0}
+article{flex:1;background:white;border-radius:1rem;padding:1.4rem}
+strong{display:block;font:3rem monospace;margin:.5rem 0 1rem}
+button{border:0;border-radius:2rem;background:#145a4d;color:white;padding:.7rem 1.3rem;cursor:pointer;font:inherit}
+button:disabled{opacity:.5}output{display:block;background:#d7ebde;border-radius:.6rem;padding:1rem;font-family:monospace}
+</style>
+<small>SPINDEL / KABEL</small>
+<h1>Live replica</h1>
+<p>Two peers in this tab exchange records over Transit. Pause the replica, append a few values and reconnect to catch up.</p>
+<section><article>Source count<strong id=origin>…</strong><button id=append>Append</button></article>
+<article>Replica count<strong id=copy>…</strong><button id=toggle>Connecting</button></article></section>
+<p>Last eight values read from the replica</p><output id=values>Waiting…</output>
+<script src="/js/main.js"></script></html>
