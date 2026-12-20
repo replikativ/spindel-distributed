@@ -14,6 +14,7 @@
                       metosin/jsonista {:mvn/version "1.0.0"}
                       org.replikativ/geheimnis {:mvn/version "0.2.40"}
                       org.replikativ/konserve-sync {:mvn/version "0.1.43"}
+                      org.replikativ/spindel-streams {:mvn/version "0.1.4"}
                       org.replikativ/datahike {:mvn/version "0.8.1910" :exclusions [is.simm/partial-cps]}
                       org.replikativ/geschichte {:mvn/version "0.1.25" :exclusions [is.simm/partial-cps]}
                       org.replikativ/persistent-sorted-set {:mvn/version "0.5.151" :exclusions [is.simm/partial-cps]}}
