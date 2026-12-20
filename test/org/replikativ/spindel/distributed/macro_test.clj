@@ -7,6 +7,18 @@
 (defn-spin-remote add [scope a b]
   (spin-remote scope [a b] (+ a b)))
 
+(defn-spin-remote documented
+  "Adds one."
+  [scope a]
+  (spin-remote scope [a] (inc a)))
+
+(deftest docstring-and-endpoint-name
+  (is (= "Adds one." (:doc (meta #'documented))))
+  (is (= 'org.replikativ.spindel.distributed.macro-test/documented
+         (get @@#'dist/endpoints 'org.replikativ.spindel.distributed.macro-test/spin-remote-documented-0)))
+  (is (= 'org.replikativ.spindel.distributed.macro-test/add
+         (get @@#'dist/endpoints 'org.replikativ.spindel.distributed.macro-test/spin-remote-add-0))))
+
 (deftest explicit-registration
   (is (thrown-with-msg? Exception #"must be used inside"
                         (spin-remote :peer [] nil))))

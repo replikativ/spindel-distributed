@@ -66,7 +66,8 @@ also be a remote peer ID when a local Kabel peer has been set with
    `:principal-fn :kabel/principal` to read the identity stamped by Kabel's JWT
    validator. Without a trusted principal hook, incoming calls are anonymous.
 2. Configure `:authorize` to return a boolean or channel for the invocation
-   context. It receives `:op`, `:principal`, `:world-id`, `:fn-name`, `:arg-map`,
+   context. It receives `:op`, `:principal`, `:world-id`, `:fn-name` (the wire
+   name), `:endpoint` (the `defn-spin-remote` function), `:arg-map`,
    `:peer-id` and `:epoch`. The endpoint can read the verified caller via
    `is.simm.distributed-scope/current-principal` and the peer ID and epoch via
    `dist/current-session`.
