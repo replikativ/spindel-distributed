@@ -71,19 +71,29 @@
    (sp/await-op (dist/remote-op scope endpoint {:op :snapshot :topic topic}
                                 {:read-only? true}))))
 
+(defn- follow-wait
+  "How long a follow read may ask the serving peer to hold it: `wait-ms`,
+   but short enough that the answer arrives before the RPC deadline `ms`
+   (a margin of a fifth of it, at least 1 s). nil when no wait fits."
+  [wait-ms ms]
+  (let [w (min wait-ms (- ms (max 1000 (quot ms 5))))]
+    (when (pos? w) w)))
+
 (defn reader
   "A remote page source for streams/position, records and project. Each
    demanded page uses the normal RPC timeout and cancellation path. With
    `:wait-ms`, a follow read that is caught up asks the writer's peer to
-   hold the request until the next append (or that long); keep it below
-   the RPC deadline (`dist/*timeout-ms*`)."
+   hold the request until the next append or that long, shortened to end
+   before the RPC deadline (`dist/*timeout-ms*`)."
   ([scope endpoint topic] (reader scope endpoint topic {}))
   ([scope endpoint topic {:keys [wait-ms]}]
    (reify streams/PageReader
      (page-op [_ query]
-       (dist/remote-op scope endpoint (cond-> {:op :page :topic topic :query query}
-                                        (and wait-ms (nil? (:end query))) (assoc :wait-ms wait-ms))
-                       {:read-only? true})))))
+       (let [wait (when (and (pos-int? wait-ms) (nil? (:end query)))
+                    (follow-wait wait-ms dist/*timeout-ms*))]
+         (dist/remote-op scope endpoint (cond-> {:op :page :topic topic :query query}
+                                          wait (assoc :wait-ms wait))
+                         {:read-only? true}))))))
 
 (def ^:private sync-options
   (assoc (walker/make-pss-sync-opts ::streams/branches (constantly ::streams/head) true :addresses)
