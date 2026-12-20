@@ -87,13 +87,17 @@
             :else (resolve value)))))))
 
 (defonce ^:private factories (atom {}))
+(defonce ^:private endpoints (atom {}))
 
 (defn register-remote-spin!
   "Register an endpoint factory (fn [args] task-handle) in the addressed world.
-   The factory creates one owned task for each invocation."
-  [fn-name factory]
-  (swap! factories assoc fn-name factory)
-  fn-name)
+   The factory creates one owned task for each invocation. `:endpoint`
+   names the endpoint for authorization (default: fn-name)."
+  ([fn-name factory] (register-remote-spin! fn-name factory {}))
+  ([fn-name factory {:keys [endpoint]}]
+   (swap! endpoints assoc fn-name (or endpoint fn-name))
+   (swap! factories assoc fn-name factory)
+   fn-name))
 
 (defrecord Session [peer out local-epoch remote-epoch remote-id remote-principal state closed done])
 
@@ -266,7 +270,8 @@
    {:keys [request-id subject fn-name world-id arg-map timeout-ms kind]}
    principal cancel deadline {:keys [authorize] :as opts}]
   (a/go
-    (let [ctx {:op :invoke :fn-name fn-name :world-id (or world-id :default)
+    (let [ctx {:op :invoke :fn-name fn-name :endpoint (get @endpoints fn-name fn-name)
+               :world-id (or world-id :default)
                :arg-map (when (map? arg-map) (dissoc arg-map :kabel/principal))
                :principal principal :peer-id remote-id :epoch remote-epoch}]
       (cond

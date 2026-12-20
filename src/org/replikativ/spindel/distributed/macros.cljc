@@ -36,10 +36,14 @@
    (defmacro defn-spin-remote
      "Define a function returning a spin. Each (spin-remote scope [args] body)
       registers body as an RPC task, and passes only the listed arguments
-      to it. Set ^:no-validate on the function name to skip free-variable analysis."
+      to it. An optional docstring follows the name. The authorization
+      context names the defining function as :endpoint (the wire name,
+      :fn-name, also numbers the spin-remote blocks). Set ^:no-validate on
+      the function name to skip free-variable analysis."
      {:style/indent [1 :form [1]]}
-     [fn-name args & body]
-     (let [registrations (atom [])
+     [fn-name & decl]
+     (let [[doc [args & body]] (if (string? (first decl)) [(first decl) (rest decl)] [nil decl])
+           registrations (atom [])
            ns-name (or (get-in &env [:ns :name]) (ns-name *ns*))
            rewrite
            (fn [form]
@@ -59,11 +63,12 @@
                        arg-map (into {} (map (juxt keyword identity)) explicit-args)]
                    (swap! registrations conj
                           `(dist/register-remote-spin!
-                            '~id (fn [{:keys ~explicit-args}] (core/task ~@remote-body))))
+                            '~id (fn [{:keys ~explicit-args}] (core/task ~@remote-body))
+                            {:endpoint '~(symbol (str ns-name) (name fn-name))}))
                    `(core/await-op (dist/remote-op ~scope '~id ~arg-map
                                                    {:read-only? ~(boolean (:read-only (meta form)))}))))
                form))
            body (walk/postwalk rewrite (cons 'do body))]
        `(do
           ~@@registrations
-          (defn ~fn-name ~args (core/spin ~body))))))
+          (defn ~fn-name ~@(when doc [doc]) ~args (core/spin ~body))))))
