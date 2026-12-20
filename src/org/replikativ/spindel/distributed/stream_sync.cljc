@@ -1,27 +1,62 @@
 (ns org.replikativ.spindel.distributed.stream-sync
   "Bounded reads via Spindel RPC and optional whole-store replication.
    The host owns worlds, sessions and Kabel topic access."
-  (:require [org.replikativ.spindel.core :as sp :include-macros true]
+  (:require #?(:clj [clojure.core.async :as a]
+               :cljs [cljs.core.async :as a :include-macros true])
+            [org.replikativ.spindel.core :as sp :include-macros true]
             [org.replikativ.spindel.distributed.core :as dist]
             [org.replikativ.spindel.streams :as streams]
             [konserve-sync.transport.kabel-pubsub :as sync]
             [konserve-sync.walkers.pss :as walker]))
 
+(def ^:private max-wait-ms
+  "The longest a page request may hold an empty follow read open."
+  25000)
+
+(defn- appended-op
+  "An await-op start function that resolves true once `published` (a
+   writer's end offset) passes `offset`, or false after `ms`. Cancellation
+   removes the watch."
+  [published offset ms]
+  (fn [resolve _reject]
+    (let [id (random-uuid)
+          done (atom false)
+          finish! (fn [v]
+                    (when (compare-and-set! done false true)
+                      (remove-watch published id)
+                      (resolve v)))]
+      (sp/on-cancel! #(finish! false))
+      (add-watch published id (fn [_ _ _ end] (when (> end offset) (finish! true))))
+      (when (> @published offset) (finish! true))
+      (a/go (a/<! (a/timeout ms)) (finish! false)))))
+
 (defn register-reader!
   "Register a read-only RPC endpoint named by a qualified symbol. After
    authorization, (lookup topic) runs in the addressed world for each call.
-   Keep lookup nonblocking. Store reads run outside the world gate."
+   Keep lookup nonblocking. Store reads run outside the world gate.
+
+   A follow read (a page query without :end) that finds no record and
+   carries :wait-ms waits up to that long (at most 25 s) for the local
+   writer's next append before it answers, so a caught-up remote follower
+   makes one request per append or per wait instead of one per 100 ms."
   [endpoint lookup]
   (dist/register-remote-spin!
    endpoint
-   (fn [{:keys [topic op query]}]
+   (fn [{:keys [topic op query wait-ms]}]
      (sp/task
       (let [source (lookup topic)]
         (when-not source
           (throw (ex-info "Unknown stream" {:topic topic})))
         (case op
           :snapshot (sp/offload #(streams/snapshot source))
-          :page (sp/offload #(streams/read-page source query))))))))
+          :page (let [rows (sp/offload #(streams/read-page source query))
+                      published (:published source)]
+                  (if (and (empty? rows) (nil? (:end query)) published
+                           (pos-int? wait-ms))
+                    (if (sp/await-op (appended-op published (:offset query) (min wait-ms max-wait-ms)))
+                      (sp/offload #(streams/read-page source query))
+                      rows)
+                    rows))))))))
 
 (defn remote-snapshot
   "A task returning the current immutable head. Use an activated session,
@@ -33,12 +68,17 @@
 
 (defn reader
   "A remote page source for streams/position, records and project. Each
-   demanded page uses the normal RPC timeout and cancellation path."
-  [scope endpoint topic]
-  (reify streams/PageReader
-    (page-op [_ query]
-      (dist/remote-op scope endpoint {:op :page :topic topic :query query}
-                      {:read-only? true}))))
+   demanded page uses the normal RPC timeout and cancellation path. With
+   `:wait-ms`, a follow read that is caught up asks the writer's peer to
+   hold the request until the next append (or that long); keep it below
+   the RPC deadline (`dist/*timeout-ms*`)."
+  ([scope endpoint topic] (reader scope endpoint topic {}))
+  ([scope endpoint topic {:keys [wait-ms]}]
+   (reify streams/PageReader
+     (page-op [_ query]
+       (dist/remote-op scope endpoint (cond-> {:op :page :topic topic :query query}
+                                        (and wait-ms (nil? (:end query))) (assoc :wait-ms wait-ms))
+                       {:read-only? true})))))
 
 (def ^:private sync-options
   (assoc (walker/make-pss-sync-opts ::streams/branches (constantly ::streams/head) true :addresses)
