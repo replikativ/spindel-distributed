@@ -15,20 +15,25 @@
 
 (defn- appended-op
   "An await-op start function that resolves true once `published` (a
-   writer's end offset) passes `offset`, or false after `ms`. Cancellation
-   removes the watch."
+   writer's end offset) passes `offset`, or false after `ms`. Whichever
+   ends the wait first removes the watch and stops the timer."
   [published offset ms]
   (fn [resolve _reject]
     (let [id (random-uuid)
           done (atom false)
+          stop (a/chan)
           finish! (fn [v]
                     (when (compare-and-set! done false true)
                       (remove-watch published id)
+                      (a/close! stop)
                       (resolve v)))]
-      (sp/on-cancel! #(finish! false))
+      ;; Watch before the cancel hook: a hook that runs at registration (the
+      ;; op was already cancelled) then removes it.
       (add-watch published id (fn [_ _ _ end] (when (> end offset) (finish! true))))
+      (sp/on-cancel! #(finish! false))
+      ;; An append between the empty read and add-watch fired no watch.
       (when (> @published offset) (finish! true))
-      (a/go (a/<! (a/timeout ms)) (finish! false)))))
+      (a/go (a/alts! [stop (a/timeout ms)]) (finish! false)))))
 
 (defn register-reader!
   "Register a read-only RPC endpoint named by a qualified symbol. After
