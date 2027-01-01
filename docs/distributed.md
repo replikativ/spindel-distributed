@@ -157,27 +157,30 @@ below). Replace `(await (chan->spin ch))` with
 
 ## Simmis integration
 
-- Register and unregister the server world with
-  `dist/register-world!` and `dist/unregister-world!`. Release it after
-  draining the sessions that serve it.
-- Compose Kabel JWT validation and `dist/middleware` in `runtimes/web.clj`.
-  Compose Kabel's generic remote middleware alongside it when serving other
-  registered endpoints. Adapt `access/authorize-remote` to the `:authorize`
-  context map. Preserve
-  per-room and per-Run authorization in `cancel-room-run!`. Adapt the
-  `rpc-errors` sanitizer via `:encode-error`, which returns a wire-safe
-  `{:message ... :remote-type ... :data ...}` map.
-- In the desktop connection owner, associate `:on-session` and Kabel's
-  auth result with the physical socket epoch. Call `dist/activate-session!`
-  and `dist/set-system-peer!` after auth. Stop the outgoing handle with
-  `dist/stop-session!` on replacement or logout and clear the system peer
-  on shutdown.
-- Resume receive-only signals with `subscribe-session-signal!`. Associate
-  replica readiness with the matching handshake callback in the connection
-  owner before exposing replicas from the new epoch.
-- Use `core/value-async` at host call sites. Interpret `:type` in `ex-data` for
-  reauthentication, denial and reconciliation. Keep the generated
-  `defn-spin-remote` endpoint names and mark reads with `^:read-only`.
+The [Simmis integration test](https://github.com/replikativ/simmis/blob/main/runtime/optional/is/simm/desktop/distributed_test.clj)
+uses in-process channels. It checks a workspace read, withdrawal while that
+read is suspended, refusal of a subsequent call and a fresh grant. The
+desktop currently uses HTTP for observations and Kabel for live simulations.
+The test does not exercise browser authentication or a queued network reply.
+
+For a desktop adapter, keep one owner for the subscription.
+
+- Register the server world with `dist/register-world!`. Supply a trusted
+  `:principal-fn`, an `:authorize` check for the world, endpoint and arguments,
+  and a wire-safe `:encode-error` to `dist/middleware`. Resolve the actor
+  from the verified session. Keep action and room checks in Simmis.
+- Bind `:on-session` to the specific connection. After authentication call
+  `dist/activate-session!`. An explicit session and world ID identify the
+  target of `dist/remote-op`. Mark observations read-only. Reconnecting a
+  reader must never replay a business command.
+- Check the current session and grants again before releasing data. If the
+  adapter queues a result, check at the final handoff out of that queue.
+  Authorization at invocation alone cannot cover a later withdrawal.
+- Discard results from replaced connections. For receive-only signals, wait
+  for the matching `subscribe-session-signal!` handshake before exposing the
+  replica. On replacement or logout call `dist/stop-session!` and await its
+  drain channel. Unregister the server world with `dist/unregister-world!`
+  and release it only after all serving sessions have drained.
 
 ## Checks
 
